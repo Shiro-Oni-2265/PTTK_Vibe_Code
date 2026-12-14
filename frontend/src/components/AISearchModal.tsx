@@ -33,7 +33,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
   const [requestingMic, setRequestingMic] = useState(false);
-  const { data: caps } = useQuery({
+  const { data: caps, isLoading: checking } = useQuery({
     queryKey: ['search', 'capabilities'],
     queryFn: () => apiRequest<AICapabilities>('/api/v1/search/capabilities'),
     staleTime: 60_000,
@@ -59,6 +59,10 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
   useEffect(() => () => {
     if (imagePreview) URL.revokeObjectURL(imagePreview);
   }, [imagePreview]);
+
+  const voiceReady = caps?.voice_stt_ready && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
+  const imageReady = caps?.vision_ai_ready;
+  const available = mode === 'voice' ? voiceReady : imageReady;
 
   const startRecording = async () => {
     setError(null);
@@ -157,15 +161,15 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!text.trim() && (mode !== 'image' || !imageFile)) {
-      setError('Vui lòng ghi âm/nhập mô tả hoặc tải lên một ảnh sản phẩm.');
+    if (!text.trim() && (mode !== 'image' || !imageReady || !imageFile)) {
+      setError('Vui lòng nhập mô tả sản phẩm cần tìm.');
       return;
     }
     setInterpreting(true);
     try {
       const fd = new FormData();
       if (text.trim()) fd.append('text', text.trim());
-      if (mode === 'image' && imageFile) fd.append('image', imageFile);
+      if (mode === 'image' && imageReady && imageFile) fd.append('image', imageFile);
 
       const res = await apiRequest<SearchInterpretResponse>('/api/v1/search/interpret', {
         method: 'POST',
@@ -235,7 +239,14 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          {mode === 'voice' && (
+          {!available && (
+            <p role="status" className="rounded-xl bg-bm-bg p-4 text-sm text-bm-text-muted">
+              {checking ? 'Đang kiểm tra dịch vụ tìm kiếm…' :
+                (mode === 'voice' ? 'Tìm bằng giọng nói' : 'Tìm bằng ảnh') +
+                ' hiện chưa khả dụng. Bạn vẫn có thể nhập mô tả và khoảng giá bằng tiếng Việt.'}
+            </p>
+          )}
+          {mode === 'voice' && (voiceReady || recording || requestingMic || transcribing) && (
             <div className="rounded-xl bg-bm-bg border border-bm-border p-4 flex flex-col items-center text-center">
               <button
                 type="button"
@@ -277,7 +288,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
             </div>
           )}
 
-          {mode === 'image' && (
+          {mode === 'image' && imageReady && (
             <div
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
@@ -336,7 +347,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
 
           <div>
             <label htmlFor="intent-text" className="block text-xs font-semibold text-bm-text mb-1.5">
-              {mode === 'voice'
+              {mode === 'voice' || !imageReady
                 ? 'Nội dung tìm kiếm'
                 : 'Mô tả bổ sung (tùy chọn)'}
             </label>
@@ -353,7 +364,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
             />
           </div>
 
-          {caps?.gemini_interpret_enabled && (
+          {caps?.gemini_interpret_enabled !== false && (
             <p className="text-xs text-bm-text-muted">Hệ thống có thể gửi mô tả và ảnh bạn chọn đến Google Gemini để phân tích.</p>
           )}
           {error && (
@@ -376,7 +387,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
               className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold bm-btn-primary disabled:opacity-60 cursor-pointer"
             >
               {interpreting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-              {interpreting ? 'AI đang phân tích...' : 'Tìm với AI'}
+              {interpreting ? 'Đang phân tích…' : caps?.text_ai_ready ? 'Tìm với AI' : 'Tìm sản phẩm'}
             </button>
           </div>
         </form>

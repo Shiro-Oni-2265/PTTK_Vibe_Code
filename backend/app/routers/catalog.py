@@ -25,15 +25,15 @@ def get_shop(slug: str, db: Session = Depends(get_db)):
 
 @router.get("/products", response_model=PaginatedProductsOut)
 def list_products(
-    q: str | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=1000),
     category: str | None = Query(default=None),
     shop: str | None = Query(default=None),
-    min_price: int | None = Query(default=None, ge=0),
-    max_price: int | None = Query(default=None, ge=0),
+    min_price: int | None = Query(default=None, ge=0, le=10**12),
+    max_price: int | None = Query(default=None, ge=0, le=10**12),
     featured: bool | None = Query(default=None),
     in_stock_only: bool = Query(default=False),
     sort: str = Query(default="relevant"),
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=20, ge=1, le=60),
     db: Session = Depends(get_db),
 ):

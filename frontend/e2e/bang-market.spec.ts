@@ -30,6 +30,8 @@ test.describe('Băng Market E2E Flows', () => {
 
     await page.getByLabel('Tìm kiếm bằng hình ảnh').click();
     await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.getByText(/Tìm bằng ảnh hiện chưa khả dụng/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Chọn ảnh sản phẩm' })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
@@ -92,7 +94,7 @@ test.describe('Băng Market E2E Flows', () => {
     await page.goto('/');
     await page.getByLabel('Tìm kiếm bằng giọng nói').click();
     await page.locator('#intent-text').fill('tai nghe dưới 1 triệu');
-    await page.getByRole('button', { name: 'Tìm với AI' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Tìm sản phẩm', exact: true }).click();
     const budget = page.getByRole('button', { name: /Bỏ Dưới 1\.000\.000/ });
     await budget.click();
     await expect(budget).toHaveCount(0);

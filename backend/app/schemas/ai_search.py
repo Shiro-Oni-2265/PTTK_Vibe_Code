@@ -31,7 +31,7 @@ class SearchExecuteRequest(BaseModel):
     max_price: int | None = Field(default=None, ge=0, le=10**12)
     in_stock_only: bool = False
     sort: str = "relevant"
-    page: int = Field(default=1, ge=1)
+    page: int = Field(default=1, ge=1, le=1_000_000)
     page_size: int = Field(default=20, ge=1, le=60)
 
 
