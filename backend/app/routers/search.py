@@ -41,6 +41,7 @@ def search_capabilities(db: Session = Depends(get_db)):
         vision_ai_ready=llama_ok or gemini_interp_ok,
         voice_stt_ready=gemini_stt_ok or whisper_ok,
         gemini_stt_ready=gemini_stt_ok,
+        gemini_interpret_enabled=gemini_interp_ok,
         stt_provider=stt_mode,
         embedding_ready=emb_ok,
         index_document_count=len(hybrid_index.docs),
@@ -53,11 +54,11 @@ def search_capabilities(db: Session = Depends(get_db)):
 
 @router.get("", response_model=SearchExecuteResponse)
 def keyword_search(
-    q: str | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=1000),
     category: str | None = Query(default=None),
     shop: str | None = Query(default=None),
-    min_price: int | None = Query(default=None, ge=0),
-    max_price: int | None = Query(default=None, ge=0),
+    min_price: int | None = Query(default=None, ge=0, le=10**12),
+    max_price: int | None = Query(default=None, ge=0, le=10**12),
     in_stock_only: bool = Query(default=False),
     sort: str = Query(default="relevant"),
     page: int = Query(default=1, ge=1),
@@ -77,12 +78,12 @@ def keyword_search(
     ids_ordered = None
     mode = "sql_filter"
     search_query = applied_intent.normalized_query.strip()
-    if search_query:
+    if search_query or intent.exclude_terms:
         ids_ordered, mode = hybrid_index.search_rrf(
             db,
             search_query,
             exclude_terms=applied_intent.exclude_terms,
-            top_k=80,
+            top_k=None,
         )
 
     res = CatalogService(db).list_public_products(
@@ -161,12 +162,12 @@ def execute_search(payload: SearchExecuteRequest, db: Session = Depends(get_db))
 
     ids_ordered = None
     mode = "sql_filter"
-    if retrieval_query:
+    if retrieval_query or intent.exclude_terms:
         ids_ordered, mode = hybrid_index.search_rrf(
             db,
             retrieval_query,
             exclude_terms=intent.exclude_terms,
-            top_k=80,
+            top_k=None,
         )
 
     res = CatalogService(db).list_public_products(

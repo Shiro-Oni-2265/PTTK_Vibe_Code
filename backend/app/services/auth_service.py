@@ -1,6 +1,7 @@
 import re
 import unicodedata
 from datetime import timedelta
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -80,7 +81,13 @@ class AuthService:
             phone=payload.phone.strip() if payload.phone else None,
             role=payload.role,
         )
-        self.repo.create(user)
+        try:
+            self.repo.create(user)
+        except IntegrityError:
+            self.db.rollback()
+            if self.repo.get_by_email(payload.email):
+                raise ConflictError("Email này đã được đăng ký.", code="EMAIL_EXISTS")
+            raise
 
         shop = None
         if payload.role == "seller":
@@ -135,7 +142,7 @@ class AuthService:
 
     def create_address(self, user: User, payload: AddressCreateRequest) -> Address:
         existing = self.repo.list_addresses(user.id)
-        make_default = payload.is_default or len(existing) == 0
+        make_default = payload.is_default or not any(a.is_default for a in existing)
         if make_default:
             self.repo.clear_default_addresses(user.id)
         addr = Address(
@@ -157,7 +164,11 @@ class AuthService:
         addr = self.repo.get_address(address_id, user.id)
         if not addr:
             raise NotFoundError("Không tìm thấy địa chỉ giao hàng.")
-        if payload.is_default:
+        # Editing the current default must not leave checkout without an address.
+        make_default = payload.is_default or addr.is_default or not any(
+            a.is_default for a in self.repo.list_addresses(user.id)
+        )
+        if make_default:
             self.repo.clear_default_addresses(user.id)
         addr.recipient_name = payload.recipient_name.strip()
         addr.phone = payload.phone.strip()
@@ -165,7 +176,7 @@ class AuthService:
         addr.district = payload.district.strip()
         addr.ward = payload.ward.strip()
         addr.street_address = payload.street_address.strip()
-        addr.is_default = payload.is_default
+        addr.is_default = make_default
         self.db.commit()
         self.db.refresh(addr)
         return addr

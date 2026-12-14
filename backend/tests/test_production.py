@@ -33,7 +33,10 @@ with TestClient(app, base_url=settings.frontend_origin) as client:
     assert client.get("/api/v1/ready").status_code == 200
     assert client.get("/api/docs").status_code == 404
     login = "/api/v1/auth/login"
-    assert client.post(login, headers={"Origin":"https://other.example"}).status_code == 403
+    denied = client.post(login, headers={"Origin":"https://other.example"})
+    assert denied.status_code == 403
+    assert denied.headers["cache-control"] == "no-store"
+    assert denied.headers["x-content-type-options"] == "nosniff"
     response = client.post(login, json={"email":"owner@example.org","password":"testing-only-password"})
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"

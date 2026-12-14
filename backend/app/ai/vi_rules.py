@@ -64,11 +64,12 @@ def strip_accents(text: str) -> str:
 
 def _parse_vn_amount(raw: str) -> int | None:
     s = strip_accents(raw).strip().replace(",", ".")
-    if "nua trieu" in s or "ruoi trieu" in s:
-        if "nua trieu" in s:
-            return 500_000
+    s = re.sub(r"\s*(?:dong|vnd|d)$", "", s)
+    if s == "nua trieu":
+        return 500_000
+    s = re.sub(r"\s+ruoi$", "5", s)
     # Pattern like 1tr5 or 1 trieu 5 or 1.5tr
-    m = re.match(r"^(\d+(?:\.\d+)?)\s*(?:tr|trieu)\s*(\d)?$", s)
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*(?:trieu|tr)\s*(\d)?$", s)
     if m:
         val = float(m.group(1)) * 1_000_000
         if m.group(2):
@@ -77,7 +78,7 @@ def _parse_vn_amount(raw: str) -> int | None:
     m = re.match(r"^(\d+(?:\.\d+)?)\s*(?:k|nghin|ngan)$", s)
     if m:
         return int(round(float(m.group(1)) * 1_000))
-    m = re.match(r"^(\d{1,3}(?:\.\d{3})+|\d{4,9})\s*(?:d|vnd|dong)?$", s)
+    m = re.match(r"^(\d{1,3}(?:\.\d{3})+|\d{4,12})\s*(?:d|vnd|dong)?$", s)
     if m:
         digits = m.group(1).replace(".", "")
         return int(digits)
@@ -91,10 +92,15 @@ def extract_price_bounds_vi(text: str) -> tuple[int | None, int | None, str]:
     max_p: int | None = None
     cleaned = norm
 
-    amt = r"(?:nua\s+trieu|\d+(?:[.,]\d+)?\s*(?:tr|trieu)\s*\d?|\d+(?:[.,]\d+)?\s*(?:k|nghin|ngan)|\d{1,3}(?:\.\d{3})+|\d{5,9})(?:\s*(?:d|vnd|dong))?"
+    # Long units must precede their prefixes ("trieu" before "tr", "dong" before "d").
+    amt = (
+        r"(?<!\w)(?:nua\s+trieu|\d{1,6}(?:[.,]\d{1,3})?\s*(?:trieu|tr)(?:\s*(?:\d|ruoi))?"
+        r"|\d{1,6}(?:[.,]\d{1,3})?\s*(?:k|nghin|ngan)|\d{1,3}(?:[.,]\d{3}){1,3}|\d{4,12})"
+        r"(?:\s*(?:dong|vnd|d))?(?!\w)"
+    )
 
     # Range: "tu X den Y" / "X - Y" / "trong khoang X den Y"
-    range_pat = rf"(?:tu|trong khoang|khoang)?\s*({amt})\s*(?:den|toi|-|~)\s*({amt})"
+    range_pat = rf"(?:\btu|\btrong khoang|\bkhoang)?\s*({amt})\s*(?:den|toi|[-–~])\s*({amt})"
     m = re.search(range_pat, cleaned)
     if m:
         v1 = _parse_vn_amount(m.group(1))
@@ -131,12 +137,23 @@ def extract_price_bounds_vi(text: str) -> tuple[int | None, int | None, str]:
                 max_p = v
                 cleaned = cleaned[: m.start()] + " " + cleaned[m.end() :]
 
+    if min_p is None:
+        m = re.search(rf"({amt})\s*tro len\b", cleaned)
+        if m:
+            min_p = _parse_vn_amount(m.group(1))
+            cleaned = cleaned[:m.start()] + " " + cleaned[m.end():]
+
     return min_p, max_p, re.sub(r"\s+", " ", cleaned).strip()
 
 
 def rule_parse_intent(text: str, source: str = "rule_fallback", fallback_notice: str | None = None) -> SearchIntent:
     min_p, max_p, cleaned = extract_price_bounds_vi(text)
-    norm = strip_accents(text)
+    # Keep exclusions out of the positive search and price ranges out of color detection.
+    exclusion = r"\b(?:khong lay|khong can|tru|bo qua)\s+(.+?)(?=,|;|\b(?:khong lay|khong can|tru|bo qua)\b|$)"
+    excludes = list(dict.fromkeys(m.group(1).strip() for m in re.finditer(exclusion, cleaned)))
+    norm = re.sub(exclusion, " ", cleaned).strip(" ,;")
+    norm = re.sub(r"^(?:toi muon|toi can|cho minh|minh muon|minh can|tim|mua)\s+", "", norm)
+    norm = re.sub(r"^(?:tim|mua)\s+", "", norm)
 
     # Detect category
     cat_slug = None
@@ -149,25 +166,22 @@ def rule_parse_intent(text: str, source: str = "rule_fallback", fallback_notice:
 
     # Detect color attribute
     attrs: dict[str, str] = {}
-    for k, label in COLOR_MAP.items():
-        if re.search(rf"(?:^|\b)(?:mau\s+)?{re.escape(k)}(?:\b|$)", norm):
+    # Accents distinguish "đèn" from "đen", "tìm" from "tím", and "đồ" from "đỏ".
+    for key, label in COLOR_MAP.items():
+        explicit = re.search(rf"\bmau\s+{re.escape(key)}\b", norm)
+        if explicit or (re.search(rf"\b{re.escape(key)}\b", norm)
+                        and re.search(rf"\b{re.escape(label.lower())}\b", text.lower())
+                        and not (key == "kem" and norm.startswith("kem "))):
             attrs["Màu sắc"] = label
             break
 
-    # Detect exclusion terms ("khong lay X", "tru X")
-    excludes: list[str] = []
-    for m in re.finditer(r"(?:khong lay|khong can|tru|bo qua)\s+([a-z0-9 ]{2,25})", norm):
-        term = m.group(1).strip()
-        if term:
-            excludes.append(term)
-
     # Synonym expansion for normalized query
-    q_norm = cleaned
+    q_norm = norm
     if "da lat" in norm and "ao" in norm:
         q_norm = f"{q_norm} ao khoac giu am"
 
     return SearchIntent(
-        normalized_query=q_norm.strip() or text.strip(),
+        normalized_query=q_norm.strip(),
         category_slug=cat_slug,
         attributes=attrs,
         min_price=min_p,

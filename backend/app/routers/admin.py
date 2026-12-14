@@ -68,7 +68,7 @@ def admin_moderate_shop(
     db: Session = Depends(get_db),
 ):
     s = AdminService(db).moderate_shop(admin, shop_id, payload)
-    hybrid_index.rebuild(db, compute_embeddings=False)
+    hybrid_index.refresh_catalog(db)
     return ShopOut(
         id=s.id,
         owner_id=s.owner_id,
@@ -102,7 +102,7 @@ def admin_moderate_product(
     db: Session = Depends(get_db),
 ):
     p = AdminService(db).moderate_product(admin, product_id, payload)
-    hybrid_index.rebuild(db, compute_embeddings=True)
+    hybrid_index.refresh_catalog(db)
     return build_product_detail(p, {}, [])
 
 

@@ -202,18 +202,6 @@ def seed():
 
         # 5. Historical Orders, Reviews, Settlement, Support Ticket (idempotent check by order_code)
         now = utc_now()
-        addr_snap_1 = json.dumps(
-            {
-                "recipient_name": "Nguyễn Lan Anh",
-                "phone": "0912345678",
-                "province": "TP. Hồ Chí Minh",
-                "district": "Quận 1",
-                "ward": "Phường Bến Nghé",
-                "street_address": "45 Lê Lợi, Tòa nhà Băng Xanh",
-            },
-            ensure_ascii=False,
-        )
-
         def create_hist_order(
             code: str,
             customer: User,
@@ -235,6 +223,13 @@ def seed():
                 return
             prod = prod_map[prod_slug]
             var = db.scalar(select(ProductVariant).where(ProductVariant.product_id == prod.id))
+            if order_status in ("pending_payment", "placed"):
+                var.stock_available -= qty
+                var.stock_reserved += qty
+            address = next((a for a in customer.addresses if a.is_default), customer.addresses[0])
+            snapshot = {key: getattr(address, key) for key in (
+                "recipient_name", "phone", "province", "district", "ward", "street_address",
+            )}
             subtotal = var.price * qty
             fee = (subtotal * 500) // 10000
             created_ts = now - timedelta(days=days_ago)
@@ -255,7 +250,7 @@ def seed():
                 platform_fee=fee,
                 total_amount=subtotal,
                 seller_payout_amount=subtotal - fee,
-                shipping_address_snapshot_json=addr_snap_1,
+                shipping_address_snapshot_json=json.dumps(snapshot, ensure_ascii=False),
                 inventory_consumed_at=created_ts if order_status in ("handed_over", "delivered") else None,
                 cod_collected_at=delivered_ts if cod_collected else None,
                 delivered_at=delivered_ts,
@@ -326,7 +321,7 @@ def seed():
                         customer_id=customer.id,
                         rating=review_rating,
                         comment=review_comment,
-                        created_at=(delivered_ts or now) + timedelta(hours=6),
+                        created_at=min(now, (delivered_ts or now) + timedelta(hours=6)),
                     )
                 )
 

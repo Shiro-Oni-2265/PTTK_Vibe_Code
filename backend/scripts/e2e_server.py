@@ -19,6 +19,9 @@ if __name__ == "__main__":
             UPLOAD_DIR=str(root / "uploads"),
             AI_INDEX_DIR=str(root / "index"),
             HF_HUB_OFFLINE="1",
+            AI_WARMUP_ON_STARTUP="false",
+            GEMINI_API_KEY="",
+            LLAMA_SERVER_URL="http://127.0.0.1:1",
         )
         command.upgrade(Config("alembic.ini"), "head")
         from scripts.seed import seed

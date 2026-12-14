@@ -133,6 +133,7 @@ class OrderOut(BaseModel):
     payment_status: str
     shipment_status: str
     settlement_status: str
+    payout_blocker: str | None = None
     subtotal: int
     shipping_fee: int
     platform_fee: int

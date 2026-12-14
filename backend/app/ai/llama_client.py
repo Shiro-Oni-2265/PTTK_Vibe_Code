@@ -5,7 +5,7 @@ import re
 import threading
 import time
 import httpx
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.ai.vi_rules import extract_price_bounds_vi, rule_parse_intent, strip_accents
 from app.core.config import settings
@@ -102,8 +102,9 @@ def _prepare_query_image(raw_bytes: bytes) -> tuple[bytes, str]:
         with Image.open(io.BytesIO(raw_bytes)) as img:
             if img.width * img.height > 16_000_000:
                 raise ValidationAppError("Ảnh vượt quá 16 triệu điểm ảnh.")
-            img.load()
-            img = img.convert("RGB")
+            if img.format not in {"JPEG", "PNG", "WEBP"}:
+                raise ValidationAppError("Vui lòng dùng ảnh JPG, PNG hoặc WEBP.")
+            img = ImageOps.exif_transpose(img).convert("RGB")
             max_edge = settings.ai_max_image_edge
             if max(img.size) > max_edge:
                 img.thumbnail((max_edge, max_edge), Image.Resampling.BILINEAR)

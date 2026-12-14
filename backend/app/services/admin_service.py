@@ -1,10 +1,9 @@
 import json
-from datetime import timedelta
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
-from app.core.time_utils import ensure_utc, utc_now
+from app.core.time_utils import utc_now
 from app.models.catalog import InventoryAdjustment, Product, ProductVariant, Shop
 from app.models.commerce import (
     Order,
@@ -25,7 +24,7 @@ from app.schemas.commerce import (
     AdminShipmentSimulateRequest,
     SupportTicketResolveRequest,
 )
-from app.services.order_service import RETURN_WINDOW_DAYS, OrderService, build_order_out, build_return_out
+from app.services.order_service import OrderService, build_order_out, build_return_out, payout_blocker
 
 
 class AdminService:
@@ -202,7 +201,8 @@ class AdminService:
             entity_id=o.id,
         )
         self.db.commit()
-        return build_order_out(self.repo.get_order_by_id(o.id))
+        self.db.expire(o, ["payment_events", "shipment_events"])
+        return build_order_out(o)
 
     def collect_cod(self, admin: User, order_id: int):
         o = self.repo.get_order_by_id(order_id)
@@ -238,7 +238,8 @@ class AdminService:
             entity_id=o.id,
         )
         self.db.commit()
-        return build_order_out(self.repo.get_order_by_id(o.id))
+        self.db.expire(o, ["payment_events", "shipment_events"])
+        return build_order_out(o)
 
     def resolve_return(self, admin: User, return_id: int, payload: AdminReturnResolveRequest):
         rr = self.db.get(ReturnRequest, return_id)
@@ -320,16 +321,10 @@ class AdminService:
         o = self.repo.get_order_by_id(order_id)
         if not o:
             raise NotFoundError("Không tìm thấy đơn hàng.")
-        if o.settlement is not None or o.settlement_status == "settled":
-            raise ConflictError("Đơn hàng này đã được quyết toán trước đó.", code="ALREADY_SETTLED")
-        if o.order_status != "delivered" or o.shipment_status != "delivered" or o.delivered_at is None:
-            raise ConflictError("Chưa thể quyết toán: đơn hàng chưa giao thành công.", code="PAYOUT_NOT_ELIGIBLE")
-        if o.payment_status != "paid" or (o.payment_method == "cod" and o.cod_collected_at is None):
-            raise ConflictError("Chưa thể quyết toán: đơn hàng chưa thu tiền hoàn tất.", code="PAYOUT_NOT_ELIGIBLE")
-        if o.return_request is not None and o.return_request.status != "rejected":
-            raise ConflictError("Chưa thể quyết toán: đơn hàng đang có yêu cầu trả hàng/tranh chấp.", code="PAYOUT_NOT_ELIGIBLE")
-        if (utc_now() - ensure_utc(o.delivered_at)) < timedelta(days=RETURN_WINDOW_DAYS):
-            raise ConflictError("Chưa thể quyết toán: vẫn trong cửa sổ trả hàng 7 ngày.", code="PAYOUT_NOT_ELIGIBLE")
+        blocker = payout_blocker(o, utc_now())
+        if blocker:
+            settled = o.settlement is not None or o.settlement_status == "settled"
+            raise ConflictError(blocker, code="ALREADY_SETTLED" if settled else "PAYOUT_NOT_ELIGIBLE")
 
         settlement = Settlement(
             order_id=o.id,
@@ -394,14 +389,9 @@ class AdminService:
             )
             or 0
         )
-        refund_total = int(
-            self.db.scalar(
-                select(func.coalesce(func.sum(ReturnRequest.refund_amount), 0)).where(
-                    ReturnRequest.status == "refunded"
-                )
-            )
-            or 0
-        )
+        refund_total = int(self.db.scalar(
+            select(func.coalesce(func.sum(PaymentEvent.amount), 0)).where(PaymentEvent.status == "refunded")
+        ) or 0)
         payout_total = int(
             self.db.scalar(select(func.coalesce(func.sum(Settlement.net_payout_amount), 0))) or 0
         )

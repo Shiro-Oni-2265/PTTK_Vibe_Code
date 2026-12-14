@@ -114,7 +114,7 @@ def update_seller_product(
     db: Session = Depends(get_db),
 ):
     res = CatalogService(db).update_seller_product(user, product_id, payload)
-    hybrid_index.rebuild(db, compute_embeddings=False)
+    hybrid_index.refresh_catalog(db)
     return res
 
 
@@ -125,7 +125,7 @@ def archive_seller_product(
     db: Session = Depends(get_db),
 ):
     CatalogService(db).archive_or_deactivate_product(user, product_id)
-    hybrid_index.rebuild(db, compute_embeddings=False)
+    hybrid_index.refresh_catalog(db)
     return {"ok": True}
 
 
@@ -136,7 +136,9 @@ def add_variant(
     user: User = Depends(require_roles("seller")),
     db: Session = Depends(get_db),
 ):
-    return CatalogService(db).add_seller_variant(user, product_id, payload)
+    variant = CatalogService(db).add_seller_variant(user, product_id, payload)
+    hybrid_index.refresh_catalog(db)
+    return variant
 
 
 @router.put("/variants/{variant_id}", response_model=ProductVariantOut)
@@ -146,7 +148,9 @@ def update_variant(
     user: User = Depends(require_roles("seller")),
     db: Session = Depends(get_db),
 ):
-    return CatalogService(db).update_seller_variant(user, variant_id, payload)
+    variant = CatalogService(db).update_seller_variant(user, variant_id, payload)
+    hybrid_index.refresh_catalog(db)
+    return variant
 
 
 @router.post("/variants/{variant_id}/stock", response_model=ProductVariantOut)

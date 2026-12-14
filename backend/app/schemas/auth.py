@@ -1,12 +1,15 @@
 from datetime import datetime
-from typing import Literal
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from typing import Annotated, Literal
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+
+FullName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
 
 
 class RegisterRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=255)
     password: str = Field(..., min_length=8, max_length=128)
-    full_name: str = Field(..., min_length=2, max_length=120)
+    full_name: FullName
     phone: str | None = Field(default=None, max_length=20)
     role: Literal["customer", "seller"] = "customer"
     shop_name: str | None = Field(default=None, max_length=150)
@@ -16,7 +19,9 @@ class RegisterRequest(BaseModel):
     @classmethod
     def validate_email(cls, v: str) -> str:
         v = v.strip().lower()
-        if "@" not in v or "." not in v.split("@")[-1]:
+        local, _, domain = v.partition("@")
+        if (not local or "@" in domain or "." not in domain or any(not part for part in domain.split("."))
+                or any(c.isspace() for c in v)):
             raise ValueError("Email không hợp lệ.")
         return v
 
@@ -27,7 +32,7 @@ class LoginRequest(BaseModel):
 
 
 class ProfileUpdateRequest(BaseModel):
-    full_name: str = Field(..., min_length=2, max_length=120)
+    full_name: FullName
     phone: str | None = Field(default=None, max_length=20)
 
 
@@ -51,7 +56,9 @@ class AuthResponse(BaseModel):
 
 
 class AddressCreateRequest(BaseModel):
-    recipient_name: str = Field(..., min_length=2, max_length=120)
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    recipient_name: FullName
     phone: str = Field(..., min_length=8, max_length=20)
     province: str = Field(..., min_length=2, max_length=100)
     district: str = Field(..., min_length=2, max_length=100)

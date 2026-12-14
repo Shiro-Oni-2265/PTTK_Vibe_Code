@@ -211,17 +211,8 @@ def populate(db):
         record.created_at = joined
         if isinstance(record, Shop) and record.status == "approved":
             record.approved_at = joined
-    # Correct snapshots and reserve open orders inherited from the small development seed.
     for order in db.scalars(select(Order)):
-        addr = order.customer.addresses[0]
-        order.shipping_address_snapshot_json = json.dumps({k: getattr(addr, k) for k in
-            ("recipient_name", "phone", "province", "district", "ward", "street_address")}, ensure_ascii=False)
         order.order_code = f"BM-{order.created_at:%Y%m%d}-{order.order_code.split('-')[-1]}"
-        if order.order_status in ("placed", "pending_payment"):
-            for item in order.items:
-                v = db.get(ProductVariant, item.variant_id)
-                v.stock_available -= item.quantity
-                v.stock_reserved += item.quantity
         if order.payment_method == "cod" and order.payment_status == "paid":
             event = order.payment_events[0]
             event.event_type, event.created_at, event.actor_id = "cod_collected", order.cod_collected_at, admin.id
