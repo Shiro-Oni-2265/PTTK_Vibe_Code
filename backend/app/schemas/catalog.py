@@ -1,0 +1,153 @@
+from datetime import datetime
+from typing import Any
+from pydantic import BaseModel, Field
+
+
+class CategoryOut(BaseModel):
+    id: int
+    slug: str
+    name: str
+    description: str | None
+    icon_name: str
+    image_url: str | None
+    sort_order: int
+
+
+class ShopOut(BaseModel):
+    id: int
+    owner_id: int
+    slug: str
+    name: str
+    description: str | None
+    logo_url: str | None
+    banner_url: str | None
+    city: str
+    status: str
+    rejection_reason: str | None = None
+    created_at: datetime
+    product_count: int = 0
+
+
+class ProductImageOut(BaseModel):
+    id: int
+    url: str
+    alt_text: str
+    sort_order: int
+    is_primary: bool
+
+
+class ProductVariantOut(BaseModel):
+    id: int
+    sku: str
+    name: str
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    price: int
+    original_price: int | None
+    stock_available: int
+    stock_reserved: int
+    is_active: bool
+    is_default: bool
+
+
+class ProductCardOut(BaseModel):
+    id: int
+    slug: str
+    name: str
+    brand: str
+    short_description: str
+    status: str
+    is_featured: bool
+    thumbnail_url: str | None
+    min_price: int
+    max_price: int
+    original_price: int | None
+    total_stock: int
+    rating_avg: float
+    review_count: int
+    category_id: int
+    category_slug: str
+    category_name: str
+    shop_id: int
+    shop_slug: str
+    shop_name: str
+    shop_city: str
+
+
+class ReviewOut(BaseModel):
+    id: int
+    order_item_id: int
+    product_id: int
+    customer_name: str
+    variant_name: str
+    rating: int
+    comment: str
+    created_at: datetime
+
+
+class ProductDetailOut(ProductCardOut):
+    description: str
+    specs: dict[str, Any] = Field(default_factory=dict)
+    rejection_reason: str | None = None
+    images: list[ProductImageOut]
+    variants: list[ProductVariantOut]
+    reviews: list[ReviewOut] = Field(default_factory=list)
+
+
+class PaginatedProductsOut(BaseModel):
+    items: list[ProductCardOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+# Seller payloads
+class VariantInput(BaseModel):
+    sku: str = Field(..., min_length=2, max_length=80)
+    name: str = Field(default="Mặc định", min_length=1, max_length=120)
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    price: int = Field(..., ge=1000, le=500_000_000)
+    original_price: int | None = Field(default=None, ge=1000, le=500_000_000)
+    stock_available: int = Field(default=0, ge=0, le=100_000)
+    is_active: bool = True
+    is_default: bool = False
+
+
+class ProductCreateRequest(BaseModel):
+    category_id: int
+    name: str = Field(..., min_length=3, max_length=255)
+    brand: str = Field(default="Không thương hiệu", max_length=100)
+    short_description: str = Field(default="", max_length=500)
+    description: str = Field(default="", max_length=10000)
+    specs: dict[str, str] = Field(default_factory=dict)
+    image_urls: list[str] = Field(..., min_length=1, max_length=10)
+    variants: list[VariantInput] = Field(..., min_length=1, max_length=30)
+
+
+class ProductUpdateRequest(BaseModel):
+    category_id: int | None = None
+    name: str | None = Field(default=None, min_length=3, max_length=255)
+    brand: str | None = Field(default=None, max_length=100)
+    short_description: str | None = Field(default=None, max_length=500)
+    description: str | None = Field(default=None, max_length=10000)
+    specs: dict[str, str] | None = None
+    image_urls: list[str] | None = Field(default=None, min_length=1, max_length=10)
+
+
+class VariantUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    attributes: dict[str, Any] | None = None
+    price: int | None = Field(default=None, ge=1000, le=500_000_000)
+    original_price: int | None = Field(default=None, ge=1000, le=500_000_000)
+    is_active: bool | None = None
+
+
+class StockAdjustRequest(BaseModel):
+    delta: int = Field(..., ge=-10000, le=10000)
+    reason: str = Field(..., min_length=3, max_length=255)
+
+
+class ShopUpdateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=150)
+    description: str | None = Field(default=None, max_length=2000)
+    city: str = Field(..., min_length=2, max_length=100)

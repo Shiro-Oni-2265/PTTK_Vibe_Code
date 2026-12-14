@@ -1,0 +1,143 @@
+@import "tailwindcss";
+@import "./storefront.css";
+
+/* Local Be Vietnam Pro font faces */
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/be-vietnam-pro-vietnamese-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/be-vietnam-pro-vietnamese-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/be-vietnam-pro-vietnamese-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/be-vietnam-pro-vietnamese-700-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/be-vietnam-pro-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/be-vietnam-pro-latin-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/be-vietnam-pro-latin-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/be-vietnam-pro-latin-700-normal.woff2') format('woff2');
+}
+
+:root {
+  --bm-primary: #2154d9;
+  --bm-primary-hover: #153dab;
+  --bm-bg: #f6f8fa;
+  --bm-bg-soft: #edf3ff;
+  --bm-surface: #FFFFFF;
+  --bm-text: #131f32;
+  --bm-text-muted: #596678;
+  --bm-border: #e0e5eb;
+  --bm-sale: #c5293b;
+}
+
+@layer base {
+  html {
+    font-family: 'Be Vietnam Pro', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background-color: white;
+    color: var(--bm-text);
+  }
+
+  button, a, input, select, textarea {
+    outline-color: var(--bm-primary);
+  }
+}
+
+@layer components {
+.bm-container {
+  width:100%;
+  max-width: 1280px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+}
+.bm-card {
+  background-color: var(--bm-surface);
+  border: 1px solid var(--bm-border);
+  border-radius: 10px;
+}
+
+.bm-btn-primary {
+  background-color: var(--bm-primary);
+  color: #ffffff;
+  transition: background-color 150ms ease, transform 120ms ease;
+}
+.bm-btn-primary:hover:not(:disabled) {
+  background-color: var(--bm-primary-hover);
+}
+.bm-btn-primary:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@layer base {
+  html { accent-color:var(--bm-primary); caret-color:var(--bm-primary); scrollbar-color:#b8c1cc white }
+  ::selection { color:#102039; background:#cce3ff }
+  button:not(:disabled) { cursor:pointer }
+  button:disabled { cursor:not-allowed }
+  :focus-visible { outline:2px solid var(--bm-primary); outline-offset:3px }
+  a { text-underline-offset:3px }
+  svg.lucide { stroke-width:1.75 }
+  table, del, .listing-price { font-variant-numeric:tabular-nums }
+}
+
+@theme inline {
+  --color-bm-primary: var(--bm-primary);
+  --color-bm-primary-hover: var(--bm-primary-hover);
+  --color-bm-text: var(--bm-text);
+  --color-bm-text-muted: var(--bm-text-muted);
+  --color-bm-bg: var(--bm-bg);
+  --color-bm-bg-soft: var(--bm-bg-soft);
+  --color-bm-border: var(--bm-border);
+  --color-bm-sale: var(--bm-sale);
+}

@@ -1,0 +1,24 @@
+# Dependencies
+backend/.venv/
+frontend/node_modules/
+frontend/dist/
+
+# Local caches & large binaries/models
+.cache/
+runtime/
+ai_models/
+
+# SQLite DB & local runtime data
+backend/data/
+backend/static/uploads/
+*.db
+*.db-wal
+*.db-shm
+
+# Env & test artifacts
+.env
+backend/.pytest_cache/
+frontend/test-results/
+frontend/playwright-report/
+__pycache__/
+*.pyc
