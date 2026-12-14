@@ -36,7 +36,6 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
   const { data: caps } = useQuery({
     queryKey: ['search', 'capabilities'],
     queryFn: () => apiRequest<AICapabilities>('/api/v1/search/capabilities'),
-    enabled: mode === 'voice',
     staleTime: 60_000,
   });
 
@@ -175,7 +174,6 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
 
       const params = new URLSearchParams();
       if (res.intent.normalized_query) params.set('q', res.intent.normalized_query);
-      if (res.intent.category_slug) params.set('category', res.intent.category_slug);
       if (res.intent.min_price) params.set('min_price', String(res.intent.min_price));
       if (res.intent.max_price) params.set('max_price', String(res.intent.max_price));
 
@@ -316,7 +314,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
                 <div className="py-4">
                   <Upload className="h-8 w-8 text-bm-primary mx-auto mb-2" />
                   <p className="text-sm font-medium text-bm-text">Kéo thả ảnh vào đây hoặc chọn từ máy</p>
-                  <p className="text-xs text-bm-text-muted mt-1">Hỗ trợ JPG, PNG, WEBP (tối đa 5MB). Ảnh chỉ dùng tìm kiếm và xóa ngay sau xử lý.</p>
+                  <p className="text-xs text-bm-text-muted mt-1">Hỗ trợ JPG, PNG, WEBP (tối đa 5MB). Ảnh được thu nhỏ trước khi phân tích.</p>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
@@ -355,6 +353,9 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
             />
           </div>
 
+          {caps?.gemini_interpret_enabled && (
+            <p className="text-xs text-bm-text-muted">Hệ thống có thể gửi mô tả và ảnh bạn chọn đến Google Gemini để phân tích.</p>
+          )}
           {error && (
             <div className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-bm-sale">
               {error}

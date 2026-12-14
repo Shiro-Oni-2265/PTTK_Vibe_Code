@@ -4,8 +4,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Box, ClipboardList, LayoutDashboard, Plus, RotateCcw, Store, Upload } from 'lucide-react';
 import { apiRequest, ApiError, uploadImageFile } from '@/lib/api';
 import { formatVND, formatVnDateTime, ORDER_STATUS_LABELS } from '@/lib/format';
-import type { Category, Order, ProductDetail, ReturnRequest } from '@/types/api';
-import { LoadingState } from '@/components/StateViews';
+import type { Category, ProductDetail, ReturnRequest } from '@/types/api';
+import { DeliveryChart } from '@/components/DeliveryChart';
+import { PortalOrders } from '@/components/PortalOrders';
+import { ErrorState, LoadingState } from '@/components/StateViews';
 
 export function SellerPortalPage() {
   const qc = useQueryClient();
@@ -31,7 +33,7 @@ export function SellerPortalPage() {
   // Return response inline
   const [retReply, setRetReply] = useState<Record<number, string>>({});
 
-  const { data: overview, isLoading: loadingOv } = useQuery({
+  const { data: overview, isLoading: loadingOv, isError, refetch } = useQuery({
     queryKey: ['seller', 'overview'],
     queryFn: () => apiRequest<Record<string, any>>('/api/v1/seller/overview'),
   });
@@ -45,12 +47,6 @@ export function SellerPortalPage() {
     queryKey: ['seller', 'products'],
     queryFn: () => apiRequest<ProductDetail[]>('/api/v1/seller/products'),
     enabled: tab === 'products',
-  });
-
-  const { data: orders = [] } = useQuery({
-    queryKey: ['seller', 'orders'],
-    queryFn: () => apiRequest<Order[]>('/api/v1/seller/orders'),
-    enabled: tab === 'orders',
   });
 
   const { data: returns = [] } = useQuery({
@@ -116,6 +112,7 @@ export function SellerPortalPage() {
       apiRequest(`/api/v1/seller/orders/${id}/${action}`, { method: 'POST' }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['seller', 'orders'] });
+      qc.invalidateQueries({ queryKey: ['seller', 'products'] });
       qc.invalidateQueries({ queryKey: ['seller', 'overview'] });
       setMsg('Đã cập nhật trạng thái xử lý đơn hàng.');
       setErr(null);
@@ -147,6 +144,7 @@ export function SellerPortalPage() {
     }
   };
 
+  if (isError) return <ErrorState onRetry={() => refetch()} />;
   if (loadingOv) return <div className="bm-container px-4 py-6"><LoadingState /></div>;
 
   return (
@@ -207,6 +205,8 @@ export function SellerPortalPage() {
         </div>
       )}
 
+      {tab === 'overview' && <DeliveryChart role="seller" />}
+
       {tab === 'products' && (
         <div className="space-y-4">
           <div className="flex justify-between items-center">
@@ -262,7 +262,7 @@ export function SellerPortalPage() {
               <div className="flex flex-wrap gap-2">
                 <input
                   type="number"
-                  placeholder="Số lượng (+/-)"
+                  id="stock-delta" aria-label="Số lượng điều chỉnh" placeholder="Số lượng (+/-)"
                   value={stockEdit.delta}
                   onChange={(e) => setStockEdit({ ...stockEdit, delta: e.target.value })}
                   className="w-36 rounded-lg border border-bm-border px-3 py-1.5 text-xs"
@@ -275,6 +275,7 @@ export function SellerPortalPage() {
                 />
                 <button
                   type="button"
+                  disabled={stockMut.isPending || !Number(stockEdit.delta) || stockEdit.reason.trim().length < 3}
                   onClick={() => stockMut.mutate({ variantId: stockEdit.variantId, delta: Number(stockEdit.delta), reason: stockEdit.reason })}
                   className="px-4 py-1.5 rounded-lg text-xs font-semibold bm-btn-primary cursor-pointer"
                 >
@@ -320,7 +321,10 @@ export function SellerPortalPage() {
                           <td className="text-right">
                             <button
                               type="button"
-                              onClick={() => setStockEdit({ variantId: v.id, sku: v.sku, delta: '5', reason: 'Nhập thêm hàng' })}
+                              onClick={() => {
+                                setStockEdit({ variantId: v.id, sku: v.sku, delta: '', reason: '' });
+                                requestAnimationFrame(() => document.getElementById('stock-delta')?.focus());
+                              }}
                               className="px-2.5 py-1 rounded border border-bm-border hover:bg-bm-bg-soft text-bm-primary font-medium cursor-pointer"
                             >
                               Điều chỉnh tồn
@@ -338,8 +342,8 @@ export function SellerPortalPage() {
       )}
 
       {tab === 'orders' && (
-        <div className="space-y-3">
-          {orders.map((o) => {
+        <PortalOrders role="seller">
+          {(o) => {
             const st = ORDER_STATUS_LABELS[o.order_status] || { label: o.order_status, cls: 'bg-slate-100' };
             return (
               <div key={o.id} className="bm-card p-4 space-y-2.5">
@@ -354,10 +358,22 @@ export function SellerPortalPage() {
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
+                  <details className="w-full text-sm">
+                    <summary className="cursor-pointer text-bm-primary">Sản phẩm và giao nhận</summary>
+                    <ul className="divide-y divide-bm-border">
+                      {o.items.map(item => (
+                        <li key={item.id} className="py-2">{item.quantity} × {item.product_name_snapshot} · {item.variant_name_snapshot} · {item.sku_snapshot}</li>
+                      ))}
+                    </ul>
+                    {['placed', 'confirmed', 'packing', 'handed_over'].includes(o.order_status) && (
+                      <p>{Object.values(o.shipping_address).filter(Boolean).join(', ')}</p>
+                    )}
+                    {o.note && <p>Ghi chú của khách · {o.note}</p>}
+                  </details>
                   {o.order_status === 'placed' && (
                     <button
                       type="button"
-                      onClick={() => orderActionMut.mutate({ id: o.id, action: 'confirm' })}
+                      disabled={orderActionMut.isPending} onClick={() => orderActionMut.mutate({ id: o.id, action: 'confirm' })}
                       className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bm-btn-primary cursor-pointer"
                     >
                       Xác nhận đơn
@@ -366,7 +382,7 @@ export function SellerPortalPage() {
                   {o.order_status === 'confirmed' && (
                     <button
                       type="button"
-                      onClick={() => orderActionMut.mutate({ id: o.id, action: 'pack' })}
+                      disabled={orderActionMut.isPending} onClick={() => orderActionMut.mutate({ id: o.id, action: 'pack' })}
                       className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bm-btn-primary cursor-pointer"
                     >
                       Chuẩn bị / Đóng gói
@@ -375,7 +391,7 @@ export function SellerPortalPage() {
                   {o.order_status === 'packing' && (
                     <button
                       type="button"
-                      onClick={() => orderActionMut.mutate({ id: o.id, action: 'handover' })}
+                      disabled={orderActionMut.isPending} onClick={() => orderActionMut.mutate({ id: o.id, action: 'handover' })}
                       className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
                     >
                       Bàn giao vận chuyển
@@ -384,8 +400,8 @@ export function SellerPortalPage() {
                 </div>
               </div>
             );
-          })}
-        </div>
+          }}
+        </PortalOrders>
       )}
 
       {tab === 'returns' && (

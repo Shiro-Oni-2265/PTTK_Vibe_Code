@@ -8,8 +8,9 @@ import { discountPercent, formatVND } from '@/lib/format';
 export function ProductCard({ product }: { product: Product }) {
   const [imgError, setImgError] = useState(false);
   const discount = discountPercent(product.min_price, product.original_price);
+  const variant = product.matched_variant_id ? `?variant=${product.matched_variant_id}` : '';
   return (
-    <Link to={`/san-pham/${product.slug}`} className="listing">
+    <Link to={`/san-pham/${product.slug}${variant}`} className="listing">
       <div className="listing-photo">
         {product.thumbnail_url && !imgError ? (
           <img src={catalogImage(product.thumbnail_url)} alt="" loading="lazy" onError={() => setImgError(true)} />

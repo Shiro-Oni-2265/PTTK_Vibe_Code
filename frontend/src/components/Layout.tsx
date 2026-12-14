@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -16,11 +16,14 @@ import {
   Store,
   User as UserIcon,
 } from 'lucide-react';
+import { SearchInput } from '@/components/SearchInput';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import type { Address, Cart, Category } from '@/types/api';
 import { MobileCategoryDrawer } from '@/components/CategoryNav';
-import { AISearchModal } from '@/components/AISearchModal';
+import { LoadingState } from '@/components/StateViews';
+
+const AISearchModal = lazy(() => import('@/components/AISearchModal').then(m => ({ default: m.AISearchModal })));
 
 export function Layout() {
   const { user, logout, sessionExpired, clearSessionExpired } = useAuth();
@@ -93,8 +96,7 @@ export function Layout() {
           <Link to="/" className="brand"><img src="/ice.svg" alt="" width="36" height="36" />Băng Market</Link>
           <form className="market-search" role="search" onSubmit={handleSearchSubmit}>
             <button type="submit" aria-label="Tìm"><Search /></button>
-            <input type="search" value={searchInput} onChange={e => setSearchInput(e.target.value)}
-              placeholder="Bạn đang tìm gì hôm nay?" aria-label="Tìm kiếm sản phẩm" />
+            <SearchInput value={searchInput} onChange={setSearchInput} />
             <button type="button" onClick={() => setAiModal({ open: true, mode: 'voice' })}
               title="Tìm kiếm bằng giọng nói" aria-label="Tìm kiếm bằng giọng nói"><Mic /></button>
             <button type="button" onClick={() => setAiModal({ open: true, mode: 'image' })}
@@ -148,7 +150,7 @@ export function Layout() {
 
       {/* Main content */}
       <main className="flex-1 pb-20 lg:pb-10">
-        <Outlet />
+        <Suspense fallback={<LoadingState />}><Outlet /></Suspense>
       </main>
 
       {/* Footer */}
@@ -240,11 +242,11 @@ export function Layout() {
       </nav>
 
       <MobileCategoryDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} categories={categories} />
-      {aiModal.open && <AISearchModal
+      {aiModal.open && <Suspense fallback={<LoadingState />}><AISearchModal
         initialMode={aiModal.mode}
         initialText={searchInput}
         onClose={() => setAiModal((prev) => ({ ...prev, open: false }))}
-      />}
+      /></Suspense>}
     </div>
   );
 }

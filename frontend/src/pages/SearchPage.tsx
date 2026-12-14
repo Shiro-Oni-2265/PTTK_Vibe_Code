@@ -11,13 +11,14 @@ import type {
   SearchInterpretResponse,
   Shop,
 } from '@/types/api';
+import { CatalogPagination, pageNumber } from '@/components/CatalogPagination';
 import { ProductCard } from '@/components/ProductCard';
 import { EmptyState, ErrorState, LoadingState } from '@/components/StateViews';
 
 export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
-  const state = location.state as { aiInterpret?: SearchInterpretResponse; rawQuery?: string } | null;
+  const state = location.state as { aiInterpret?: SearchInterpretResponse; intent?: SearchIntent } | null;
 
   const q = searchParams.get('q') || '';
   const category = searchParams.get('category') || '';
@@ -26,20 +27,16 @@ export function SearchPage() {
   const maxPriceStr = searchParams.get('max_price') || '';
   const inStockOnly = searchParams.get('in_stock') === '1';
   const sort = searchParams.get('sort') || 'relevant';
-  const page = Math.max(1, Number(searchParams.get('page') || '1'));
+  const page = pageNumber(searchParams);
 
-  const [aiIntent, setAiIntent] = useState<SearchIntent | null>(state?.aiInterpret?.intent ?? null);
+  const aiIntent = state?.intent ?? state?.aiInterpret?.intent ?? null;
+  const [priceError, setPriceError] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [minInput, setMinInput] = useState(minPriceStr);
   const [maxInput, setMaxInput] = useState(maxPriceStr);
 
   useEffect(() => {
-    if (state?.aiInterpret?.intent) {
-      setAiIntent(state.aiInterpret.intent);
-    }
-  }, [state]);
-
-  useEffect(() => {
+    setPriceError('');
     setMinInput(minPriceStr);
     setMaxInput(maxPriceStr);
   }, [minPriceStr, maxPriceStr]);
@@ -60,22 +57,22 @@ export function SearchPage() {
     staleTime: 60_000,
   });
 
-  const updateParam = (patch: Record<string, string | null>) => {
+  const updateParam = (patch: Record<string, string | null>, intent = aiIntent) => {
     const next = new URLSearchParams(searchParams);
     Object.entries(patch).forEach(([k, v]) => {
       if (v === null || v === '') next.delete(k);
       else next.set(k, v);
     });
     if (!('page' in patch)) next.delete('page');
-    setSearchParams(next);
+    setSearchParams(next, { state: intent ? { intent } : null });
   };
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['search', 'exec', q, category, shop, minPriceStr, maxPriceStr, inStockOnly, sort, page, aiIntent],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (aiIntent) {
         return apiRequest<SearchExecuteResponse>('/api/v1/search', {
-          method: 'POST',
+          method: 'POST', signal,
           body: JSON.stringify({
             intent: aiIntent,
             category_slug: category || null,
@@ -99,39 +96,59 @@ export function SearchPage() {
       sp.set('sort', sort);
       sp.set('page', String(page));
       sp.set('page_size', '20');
-      return apiRequest<SearchExecuteResponse>(`/api/v1/search?${sp.toString()}`);
+      return apiRequest<SearchExecuteResponse>(`/api/v1/search?${sp.toString()}`, { signal });
     },
   });
 
   const removeChip = (key: string) => {
+    if (!data) return;
+    const intent = { ...data.applied_intent, attributes: { ...data.applied_intent.attributes } };
     if (key === 'query') {
-      if (aiIntent) setAiIntent({ ...aiIntent, normalized_query: '' });
-      updateParam({ q: null });
-    } else if (key === 'category_slug') {
-      if (aiIntent) setAiIntent({ ...aiIntent, category_slug: null });
-      updateParam({ category: null });
-    } else if (key === 'min_price') {
-      if (aiIntent) setAiIntent({ ...aiIntent, min_price: null });
-      updateParam({ min_price: null });
-    } else if (key === 'max_price') {
-      if (aiIntent) setAiIntent({ ...aiIntent, max_price: null });
-      updateParam({ max_price: null });
-    } else if (key.startsWith('attr:') && aiIntent) {
-      const attrKey = key.slice(5);
-      const nextAttrs = { ...aiIntent.attributes };
-      delete nextAttrs[attrKey];
-      setAiIntent({ ...aiIntent, attributes: nextAttrs });
-    } else if (key.startsWith('exclude:') && aiIntent) {
-      const term = key.slice(8);
-      setAiIntent({ ...aiIntent, exclude_terms: aiIntent.exclude_terms.filter((t) => t !== term) });
+      intent.normalized_query = '';
+      intent.image_description = null;
+    } else if (key === 'category_slug') intent.category_slug = null;
+    else if (key === 'min_price') intent.min_price = null;
+    else if (key === 'max_price') intent.max_price = null;
+    else if (key.startsWith('attr:')) {
+      const name = key.slice(5);
+      const value = intent.attributes[name];
+      delete intent.attributes[name];
+      if (value) {
+        const fold = (text: string) => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
+        const words = intent.normalized_query.split(/\s+/);
+        const parts = fold(value.trim()).split(/\s+/);
+        let start = words.length - parts.length;
+        while (start >= 0 && !parts.every((part, j) => part === fold(words[start + j]))) start--;
+        if (start >= 0) {
+          const prefix = fold(words[start - 1] ?? '') === 'mau' ? 1 : 0;
+          words.splice(start - prefix, parts.length + prefix);
+          intent.normalized_query = words.join(' ');
+        }
+      }
+    } else if (key.startsWith('exclude:')) {
+      intent.exclude_terms = intent.exclude_terms.filter(term => term !== key.slice(8));
     }
+    updateParam({
+      q: intent.normalized_query,
+      category: intent.category_slug,
+      min_price: intent.min_price?.toString() ?? null,
+      max_price: intent.max_price?.toString() ?? null,
+    }, intent);
   };
 
   const applyPriceFilter = () => {
-    updateParam({
-      min_price: minInput.trim() ? minInput.trim() : null,
-      max_price: maxInput.trim() ? maxInput.trim() : null,
-    });
+    const inputs = [minInput, maxInput].filter(Boolean).map(Number);
+    if (inputs.some(price => !Number.isSafeInteger(price) || price < 0 || price > 1e12)) {
+      setPriceError('Nhập số tiền nguyên, từ 0 đến 1.000 tỷ đồng.');
+      return;
+    }
+    if (minInput && maxInput && Number(minInput) > Number(maxInput)) {
+      setPriceError('Giá thấp nhất phải nhỏ hơn hoặc bằng giá cao nhất.');
+      return;
+    }
+    setPriceError('');
+    updateParam({ min_price: minInput, max_price: maxInput },
+      aiIntent && { ...aiIntent, min_price: null, max_price: null });
   };
 
   return (
@@ -152,8 +169,8 @@ export function SearchPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setAiIntent(null);
-                  setSearchParams(q ? { q } : {});
+                  const keyword = data?.applied_intent.normalized_query ?? q;
+                  setSearchParams(keyword ? { q: keyword } : {});
                 }}
                 className="text-xs text-bm-primary hover:underline cursor-pointer"
               >
@@ -164,7 +181,7 @@ export function SearchPage() {
 
           <div>
             <label className="block text-xs font-semibold text-bm-text mb-1.5">Danh mục</label>
-            <select
+            <select aria-label="Danh mục"
               value={category}
               onChange={(e) => updateParam({ category: e.target.value || null })}
               className="w-full rounded-lg border border-bm-border px-2.5 py-2 text-xs bg-white"
@@ -178,7 +195,7 @@ export function SearchPage() {
 
           <div>
             <label className="block text-xs font-semibold text-bm-text mb-1.5">Gian hàng</label>
-            <select
+            <select aria-label="Gian hàng"
               value={shop}
               onChange={(e) => updateParam({ shop: e.target.value || null })}
               className="w-full rounded-lg border border-bm-border px-2.5 py-2 text-xs bg-white"
@@ -196,7 +213,7 @@ export function SearchPage() {
               <input
                 type="number"
                 min={0}
-                placeholder="Từ"
+                aria-label="Giá thấp nhất" placeholder="Từ"
                 value={minInput}
                 onChange={(e) => setMinInput(e.target.value)}
                 className="w-full rounded-lg border border-bm-border px-2.5 py-1.5 text-xs"
@@ -205,12 +222,13 @@ export function SearchPage() {
               <input
                 type="number"
                 min={0}
-                placeholder="Đến"
+                aria-label="Giá cao nhất" placeholder="Đến"
                 value={maxInput}
                 onChange={(e) => setMaxInput(e.target.value)}
                 className="w-full rounded-lg border border-bm-border px-2.5 py-1.5 text-xs"
               />
             </div>
+            {priceError && <p role="alert" className="mt-2 text-xs text-bm-sale">{priceError}</p>}
             <button
               type="button"
               onClick={applyPriceFilter}
@@ -329,31 +347,9 @@ export function SearchPage() {
                   <ProductCard key={p.id} product={p} />
                 ))}
               </div>
-              {data.total_pages > 1 && (
-                <div className="pt-3 flex items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    disabled={page <= 1}
-                    onClick={() => updateParam({ page: String(page - 1) })}
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-medium border border-bm-border bg-white disabled:opacity-40 cursor-pointer"
-                  >
-                    Trang trước
-                  </button>
-                  <span className="text-xs text-bm-text-muted">
-                    Trang {data.page} / {data.total_pages}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={page >= data.total_pages}
-                    onClick={() => updateParam({ page: String(page + 1) })}
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-medium border border-bm-border bg-white disabled:opacity-40 cursor-pointer"
-                  >
-                    Trang sau
-                  </button>
-                </div>
-              )}
             </>
           )}
+          {data && <CatalogPagination page={page} total={data.total_pages} />}
         </div>
       </div>
     </div>
