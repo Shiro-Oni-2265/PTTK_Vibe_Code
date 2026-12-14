@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 
 export function LoadingState({ text = 'Đang tải dữ liệu...' }: { text?: string }) {
   return (
-    <div className="bm-card flex flex-col items-center justify-center py-14 px-4 text-center">
+    <div role="status" className="bm-card flex flex-col items-center justify-center py-14 px-4 text-center">
       <Loader2 className="h-8 w-8 animate-spin text-bm-primary mb-3" />
       <p className="text-sm text-bm-text-muted font-medium">{text}</p>
     </div>
@@ -40,7 +40,7 @@ export function ErrorState({
   onRetry?: () => void;
 }) {
   return (
-    <div className="bm-card flex flex-col items-center justify-center py-12 px-6 text-center border-rose-200 bg-rose-50/40">
+    <div role="alert" className="bm-card flex flex-col items-center justify-center py-12 px-6 text-center border-rose-200 bg-rose-50/40">
       <AlertCircle className="h-8 w-8 text-bm-sale mb-3" />
       <h3 className="text-base font-semibold text-bm-text">Đã xảy ra lỗi</h3>
       <p className="text-sm text-bm-text-muted mt-1 max-w-md">{message}</p>

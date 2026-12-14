@@ -29,6 +29,7 @@ def test_env(tmp_path, monkeypatch):
     from app.ai.index_manager import hybrid_index
 
     from app.core.config import settings
+    monkeypatch.setattr(settings, "app_env", "test")
     monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
     test_idx_dir = tmp_path / "ai_index"
     monkeypatch.setattr(hybrid_index, "index_dir", test_idx_dir)
@@ -154,6 +155,28 @@ def test_block_privilege_escalation_and_cross_access(test_env):
     assert c_cust.get("/api/v1/seller/overview").status_code == 403
 
 
+def test_address_edit_default_and_delete(test_env):
+    app, _, ids = test_env
+    client = TestClient(app)
+    headers = {"X-CSRF-Token": _login(client, "c1@test.vn", "Pass@1234")}
+    path = "/api/v1/addresses"
+    address = dict(recipient_name="Khách hàng", phone="0902222222", province="Hà Nội",
+                   district="Cầu Giấy", ward="Dịch Vọng", street_address="12 Phố Mới")
+    assert client.post(path, json={**address, "ward": "   "}, headers=headers).status_code == 422
+    created = client.post(path, json=address, headers=headers).json()
+    assert not created["is_default"]
+    url = f"{path}/{created['id']}"
+    result = client.put(url, json={**address, "is_default": True}, headers=headers)
+    assert result.json()["is_default"]
+    edited = client.put(url, json={**address, "street_address": "15 Phố Mới"}, headers=headers)
+    assert edited.json()["is_default"]
+    assert edited.json()["street_address"] == "15 Phố Mới"
+    assert sum(a["is_default"] for a in client.get(path).json()) == 1
+    assert client.delete(url, headers=headers).status_code == 200
+    remaining = client.get(path).json()
+    assert [(a["id"], a["is_default"]) for a in remaining] == [(ids["c1_addr"], True)]
+
+
 def test_concurrent_last_unit_only_one_succeeds(test_env):
     app, TestingSession, ids = test_env
     c1 = TestClient(app)
@@ -249,6 +272,21 @@ def test_multishop_rollback_and_idempotency_and_snapshot_and_cancel_once(test_en
     assert r_ok2.status_code == 201
     assert [o["id"] for o in r_ok2.json()] == [o["id"] for o in orders1]
 
+    conflict = c1.post("/api/v1/checkout", headers={"X-CSRF-Token": csrf1}, json={
+        "address_id": ids["c1_addr"], "payment_method": "cod",
+        "note": "Một yêu cầu khác", "idempotency_key": idem_key,
+    })
+    assert conflict.status_code == 409 and conflict.json()["code"] == "CHECKOUT_KEY_REUSED"
+    with TestingSession() as db:
+        from app.models.commerce import CheckoutIdempotency
+        previous = db.query(CheckoutIdempotency).filter_by(idempotency_key=idem_key).one()
+        previous.request_hash = None
+        db.commit()
+    replay = c1.post("/api/v1/checkout", headers={"X-CSRF-Token": csrf1}, json={
+        "address_id": ids["c1_addr"], "payment_method": "cod", "idempotency_key": idem_key,
+    })
+    assert [o["id"] for o in replay.json()] == [o["id"] for o in orders1]
+
     # Cross-customer order access blocked
     c2 = TestClient(app)
     _login(c2, "c2@test.vn", "Pass@1234")
@@ -274,6 +312,83 @@ def test_multishop_rollback_and_idempotency_and_snapshot_and_cancel_once(test_en
     assert v1_after.stock_available == 2
     assert v1_after.stock_reserved == 0
     db.close()
+
+
+@pytest.mark.parametrize("outcome", ["paid", "failed"])
+@pytest.mark.parametrize("cancel_first", [True, False])
+def test_payment_reconciliation_preserves_cancellation(test_env, outcome, cancel_first):
+    app, TestingSession, ids = test_env
+    buyer = TestClient(app)
+    admin = TestClient(app)
+    buyer.headers["X-CSRF-Token"] = _login(buyer, "c1@test.vn", "Pass@1234")
+    admin.headers["X-CSRF-Token"] = _login(admin, "admin@test.vn", "Admin@123")
+    item = {"variant_id": ids["v1"], "quantity": 1}
+    assert buyer.post("/api/v1/cart/items", json=item).status_code == 200
+    checkout = buyer.post("/api/v1/checkout", json={
+        "address_id": ids["c1_addr"], "payment_method": "online",
+        "online_outcome": "unknown", "idempotency_key": "late-payment-test",
+    })
+    assert checkout.status_code == 201
+    order_id = checkout.json()[0]["id"]
+    if cancel_first:
+        cancel = buyer.post(f"/api/v1/orders/{order_id}/cancel", json={"reason": "Đổi ý"})
+        assert cancel.status_code == 200
+
+    url = f"/api/v1/admin/orders/{order_id}/reconcile-payment"
+    payload = {"outcome": outcome, "note": "Xác minh giao dịch"}
+    response = admin.post(url, json=payload)
+    assert response.status_code == 200
+    assert admin.post(url, json=payload).status_code == 409
+    order = buyer.get(f"/api/v1/orders/{order_id}").json()
+    if cancel_first:
+        assert order["cancel_reason"] == "Đổi ý"
+        assert order["shipment_events"] == cancel.json()["shipment_events"]
+    placed = not cancel_first and outcome == "paid"
+    refunded = cancel_first and outcome == "paid"
+    assert order["order_status"] == ("placed" if placed else "cancelled")
+    assert order["payment_status"] == ("refunded" if refunded else outcome)
+    events = [event["event_type"] for event in order["payment_events"]]
+    assert events.count(f"reconcile_{outcome}") == 1
+    assert events.count("refund_completed") == int(refunded)
+    assert response.json()["payment_events"] == order["payment_events"]
+    with TestingSession() as db:
+        variant = db.get(ProductVariant, ids["v1"])
+        assert (variant.stock_available, variant.stock_reserved) == ((0, 1) if placed else (1, 0))
+
+
+@pytest.mark.parametrize("action", ["handover", "cancel"])
+def test_missing_reservation_blocks_order_transition(test_env, action):
+    app, TestingSession, ids = test_env
+    buyer = TestClient(app)
+    seller = TestClient(app)
+    buyer.headers["X-CSRF-Token"] = _login(buyer, "c1@test.vn", "Pass@1234")
+    seller.headers["X-CSRF-Token"] = _login(seller, "s1@test.vn", "Pass@1234")
+    item = {"variant_id": ids["v1"], "quantity": 1}
+    assert buyer.post("/api/v1/cart/items", json=item).status_code == 200
+    checkout = buyer.post("/api/v1/checkout", json={
+        "address_id": ids["c1_addr"], "payment_method": "cod", "idempotency_key": "handover-test",
+    })
+    assert checkout.status_code == 201
+    order_id = checkout.json()[0]["id"]
+    url = f"/api/v1/seller/orders/{order_id}"
+    for step in ("confirm", "pack"):
+        assert seller.post(f"{url}/{step}").status_code == 200
+    with TestingSession() as db:
+        db.get(ProductVariant, ids["v1"]).stock_reserved = 0
+        db.commit()
+
+    if action == "handover":
+        result = seller.post(f"{url}/handover")
+    else:
+        result = buyer.post(f"/api/v1/orders/{order_id}/cancel", json={"reason": "Đổi ý"})
+    assert result.status_code == 409
+    assert result.json()["code"] == "RESERVATION_MISMATCH"
+    with TestingSession() as db:
+        order = db.get(Order, order_id)
+        assert order.order_status == "packing"
+        assert order.inventory_consumed_at is None
+        assert order.inventory_released_at is None
+        assert db.get(ProductVariant, ids["v1"]).stock_available == 0
 
 
 def test_payout_gating_and_return_restock_once_and_upload_validation(test_env):
@@ -328,6 +443,17 @@ def test_payout_gating_and_return_restock_once_and_upload_validation(test_env):
 
     # Admin simulates delivered
     assert adm.post(f"/api/v1/admin/orders/{oid}/simulate-shipment", json={"outcome": "delivered"}, headers={"X-CSRF-Token": csrf_adm}).status_code == 200
+
+    assert c1.get("/api/v1/operations/orders").status_code == 403
+    assert c1.get("/api/v1/operations/deliveries").status_code == 403
+    assert adm.get("/api/v1/operations/orders?status=cod_due").json()["total"] == 1
+    recent = s2.get("/api/v1/operations/deliveries?days=7").json()
+    assert len(recent) == 7
+    assert recent[-1]["orders"] == 1 and recent[-1]["amount"] == 200000
+    other = TestClient(app)
+    _login(other, "s1@test.vn", "Pass@1234")
+    assert other.get("/api/v1/operations/orders").json()["total"] == 0
+    assert sum(d["amount"] for d in other.get("/api/v1/operations/deliveries").json()) == 0
 
     # Payout MUST be blocked before COD collection
     assert adm.post(f"/api/v1/admin/orders/{oid}/payout", json={"note": "try1"}, headers={"X-CSRF-Token": csrf_adm}).status_code == 409
@@ -523,3 +649,88 @@ def test_fast_search_optimizations(test_env, monkeypatch):
     v2 = index_manager._encode_query_cached(fake, "áo khoác đà lạt")
     assert calls["n"] == 1
     assert np.array_equal(v1, v2)
+
+@pytest.mark.parametrize("query, minimum, maximum, keyword", [
+    ("tìm tai nghe từ 300k đến 1 triệu rưỡi", 300000, 1500000, "tai nghe"),
+    ("đèn bàn dưới 1 triệu đồng", None, 1000000, "den ban"),
+    ("túi dưới nửa triệu", None, 500000, "tui"),
+    ("từ 1tr5 tới 2,5 triệu", 1500000, 2500000, ""),
+    ("500.000đ trở lên", 500000, None, ""),
+    ("kem chống nắng 200k trở xuống", None, 200000, "kem chong nang"),
+])
+def test_vietnamese_budgets(query, minimum, maximum, keyword):
+    from app.ai.vi_rules import rule_parse_intent
+    intent = rule_parse_intent(query)
+    assert (intent.min_price, intent.max_price, intent.normalized_query) == (minimum, maximum, keyword)
+    assert intent.attributes == {}
+
+
+def test_catalog_filters_match_one_variant(test_env):
+    app, sessions, ids = test_env
+    with sessions() as db:
+        db.add(ProductVariant(product_id=ids["p1"], sku="SKU-SOLD", name="Trắng",
+                              price=100000, original_price=150000, stock_available=0))
+        db.commit()
+    client = TestClient(app)
+    for url in ("/api/v1/products", "/api/v1/search"):
+        assert client.get(url + "?max_price=150000&in_stock_only=true").json()["total"] == 0
+        assert client.get(url + "?min_price=160000&max_price=190000").json()["total"] == 0
+        match = client.get(url + "?min_price=250000&in_stock_only=true").json()["items"]
+        assert len(match) == 1
+        assert match[0]["min_price"] == 300000 and match[0]["original_price"] is None
+        assert match[0]["matched_variant_id"] == ids["v1"]
+    assert client.get("/api/v1/search", params={"q": "dưới 150k"}).json()["total"] == 1
+    assert client.get("/api/v1/search", params={"q": "áo khoác trừ test"}).json()["total"] == 0
+
+
+def test_catalog_refresh_and_cache_identity(test_env, monkeypatch):
+    import numpy as np
+    from app.ai import index_manager
+    app, sessions, ids = test_env
+    index = index_manager.hybrid_index
+    calls = []
+
+    class Encoder:
+        def encode(self, texts, **kwargs):
+            calls.append(texts)
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+    monkeypatch.setattr(index_manager, "_get_embedder", lambda: Encoder())
+    with sessions() as db:
+        index.rebuild(db)
+        index.rebuild(db)
+        assert len(calls) == 1
+    seller = TestClient(app)
+    seller.headers["X-CSRF-Token"] = _login(seller, "s1@test.vn", "Pass@1234")
+    result = seller.put(f"/api/v1/seller/variants/{ids['v1']}", json={"name": "Xanh biển"})
+    assert result.status_code == 200
+    assert index.embeddings is None
+    assert any("Xanh biển" in d["text"] for d in index.docs)
+    with sessions() as db:
+        index.rebuild(db)
+        assert len(calls) == 2
+        index.emb_path.write_bytes(b"invalid")
+        index.rebuild(db)
+        assert len(calls) == 3
+
+
+def test_ranked_search_paginates_past_first_eighty(test_env):
+    app, sessions, ids = test_env
+    with sessions() as db:
+        base = db.get(Product, ids["p1"])
+        for i in range(85):
+            product = Product(shop_id=base.shop_id, category_id=base.category_id, name=f"Khăn lụa {i}",
+                              slug=f"khan-{i}", brand="B1", status="approved")
+            product.variants.append(ProductVariant(sku=f"SCARF-{i}", name="Trắng",
+                                                   price=10000 + i, stock_available=1))
+            db.add(product)
+        db.commit()
+    client = TestClient(app)
+    response = client.get("/api/v1/search", params={"q": "khan lua", "page": 5})
+    assert response.status_code == 200
+    page = response.json()
+    assert page["total"] == 85 and len(page["items"]) == 5
+    filtered = client.post("/api/v1/search", json={
+        "intent": {"normalized_query": "khăn lụa"}, "min_price": 10084,
+    }).json()
+    assert [p["slug"] for p in filtered["items"]] == ["khan-84"]

@@ -92,6 +92,7 @@ export interface ProductCard {
   is_featured: boolean;
   thumbnail_url: string | null;
   min_price: number;
+  matched_variant_id?: number | null;
   max_price: number;
   original_price: number | null;
   total_stock: number;
@@ -236,6 +237,7 @@ export interface Order {
   payment_status: string;
   shipment_status: string;
   settlement_status: string;
+  payout_blocker: string | null;
   subtotal: number;
   shipping_fee: number;
   platform_fee: number;
@@ -324,6 +326,7 @@ export interface AICapabilities {
   vision_ai_ready: boolean;
   voice_stt_ready: boolean;
   gemini_stt_ready?: boolean;
+  gemini_interpret_enabled?: boolean;
   stt_provider?: string;
   embedding_ready: boolean;
   index_document_count: number;

@@ -1,6 +1,6 @@
 import { catalogImage } from '@/lib/catalogImage';
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, MapPin, Minus, Plus, ShieldCheck, ShoppingCart, Star, Store, Truck } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api';
@@ -11,6 +11,8 @@ import { ErrorState, LoadingState } from '@/components/StateViews';
 
 export function ProductDetailPage() {
   const { slug = '' } = useParams();
+  const [params] = useSearchParams();
+  const requestedVariant = Number(params.get('variant'));
   const { user } = useAuth();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -27,12 +29,15 @@ export function ProductDetailPage() {
 
   useEffect(() => {
     if (product && product.variants.length > 0) {
-      const firstInStock = product.variants.find((v) => v.is_active && v.stock_available > 0) || product.variants[0];
-      setSelectedVariantId(firstInStock.id);
+      const variants = product.variants.filter(v => v.is_active);
+      const initial = variants.find(v => v.id === requestedVariant)
+        ?? variants.find(v => v.stock_available > 0) ?? variants[0];
+      setSelectedVariantId(initial?.id ?? null);
+      setFeedback(null);
       setActiveImg(0);
       setQty(1);
     }
-  }, [product]);
+  }, [product, requestedVariant]);
 
   const activeVariant: ProductVariant | undefined = product?.variants.find((v) => v.id === selectedVariantId) || product?.variants[0];
 
@@ -51,10 +56,10 @@ export function ProductDetailPage() {
   const handleAddToCart = async (buyNow: boolean) => {
     setFeedback(null);
     if (!user) {
-      navigate(`/dang-nhap?next=${encodeURIComponent(`/san-pham/${slug}`)}`);
+      navigate(`/dang-nhap?next=${encodeURIComponent(`/san-pham/${slug}${location.search}`)}`);
       return;
     }
-    if (!activeVariant || activeVariant.stock_available <= 0) {
+    if (!activeVariant?.is_active || activeVariant.stock_available <= 0) {
       setFeedback({ type: 'err', text: 'Phân loại này hiện đã hết hàng.' });
       return;
     }
@@ -70,8 +75,8 @@ export function ProductDetailPage() {
   if (isError || !product) return <div className="bm-container px-4 py-6"><ErrorState message="Không tìm thấy sản phẩm." onRetry={() => refetch()} /></div>;
 
   const disc = activeVariant ? discountPercent(activeVariant.price, activeVariant.original_price) : null;
-  const maxQty = Math.max(1, activeVariant?.stock_available ?? 1);
-  const outOfStock = !activeVariant || activeVariant.stock_available <= 0;
+  const maxQty = Math.min(99, Math.max(1, activeVariant?.stock_available ?? 1));
+  const outOfStock = !activeVariant?.is_active || activeVariant.stock_available <= 0;
 
   return (
     <div className="bm-container px-3 sm:px-4 py-4 pb-24 lg:pb-10 space-y-4">

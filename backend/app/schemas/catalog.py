@@ -59,6 +59,7 @@ class ProductCardOut(BaseModel):
     is_featured: bool
     thumbnail_url: str | None
     min_price: int
+    matched_variant_id: int | None = None
     max_price: int
     original_price: int | None
     total_stock: int

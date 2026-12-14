@@ -1,3 +1,4 @@
+import hashlib
 import json
 import uuid
 from collections import defaultdict
@@ -67,6 +68,20 @@ def build_return_out(rr: ReturnRequest) -> ReturnRequestOut:
     )
 
 
+def payout_blocker(order: Order, now) -> str | None:
+    if order.settlement is not None or order.settlement_status == "settled":
+        return "Đơn hàng này đã được quyết toán trước đó."
+    if order.order_status != "delivered" or order.shipment_status != "delivered" or not order.delivered_at:
+        return "Đơn hàng chưa giao thành công."
+    if order.payment_status != "paid" or (order.payment_method == "cod" and not order.cod_collected_at):
+        return "Chưa xác nhận thu tiền."
+    if order.return_request and order.return_request.status != "rejected":
+        return "Đơn hàng đang có yêu cầu trả hàng."
+    if now - ensure_utc(order.delivered_at) <= timedelta(days=RETURN_WINDOW_DAYS):
+        return "Đang trong thời hạn trả hàng 7 ngày."
+    return None
+
+
 def build_order_out(o: Order) -> OrderOut:
     try:
         addr = json.loads(o.shipping_address_snapshot_json)
@@ -98,6 +113,7 @@ def build_order_out(o: Order) -> OrderOut:
         payment_status=o.payment_status,
         shipment_status=o.shipment_status,
         settlement_status=o.settlement_status,
+        payout_blocker=payout_blocker(o, now),
         subtotal=o.subtotal,
         shipping_fee=o.shipping_fee,
         platform_fee=o.platform_fee,
@@ -162,6 +178,20 @@ class OrderService:
         self.cat_repo = CatalogRepository(db)
         self.user_repo = UserRepository(db)
 
+    def _debit_reserved_stock(self, variant_id: int, quantity: int, *, restock: bool) -> None:
+        stmt = (
+            update(ProductVariant)
+            .where(ProductVariant.id == variant_id, ProductVariant.stock_reserved >= quantity)
+            .values(stock_reserved=ProductVariant.stock_reserved - quantity)
+        )
+        if restock:
+            stmt = stmt.values(stock_available=ProductVariant.stock_available + quantity)
+        if self.db.execute(stmt).rowcount != 1:
+            raise ConflictError(
+                "Số lượng hàng đã giữ không đủ. Vui lòng kiểm tra tồn kho.",
+                code="RESERVATION_MISMATCH",
+            )
+
     def _release_reserved_inventory_once(self, order: Order, actor_id: int | None, reason: str) -> None:
         if order.inventory_released_at is not None:
             return
@@ -186,14 +216,7 @@ class OrderService:
                 )
         else:
             for it in order.items:
-                self.db.execute(
-                    update(ProductVariant)
-                    .where(ProductVariant.id == it.variant_id)
-                    .values(
-                        stock_available=ProductVariant.stock_available + it.quantity,
-                        stock_reserved=ProductVariant.stock_reserved - it.quantity,
-                    )
-                )
+                self._debit_reserved_stock(it.variant_id, it.quantity, restock=True)
                 self.cat_repo.add_inventory_adjustment(
                     InventoryAdjustment(
                         variant_id=it.variant_id,
@@ -210,12 +233,10 @@ class OrderService:
     def checkout(self, user: User, payload: CheckoutRequest) -> list[OrderOut]:
         if settings.production and (payload.payment_method != "cod" or payload.online_outcome is not None):
             raise ValidationAppError("Chỉ hỗ trợ thanh toán khi nhận hàng.", code="COD_ONLY")
-        # 1. Check idempotency first
-        existing_idem = self.repo.get_idempotency(user.id, payload.idempotency_key)
-        if existing_idem:
-            order_ids = json.loads(existing_idem.order_ids_json)
-            orders = self.repo.get_orders_by_ids(order_ids)
-            return [build_order_out(o) for o in orders]
+        request = payload.model_dump(exclude={"idempotency_key"})
+        if request["expected_items"]:
+            request["expected_items"].sort(key=lambda item: item["id"])
+        request_hash = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
 
         if payload.payment_method == "online" and payload.online_outcome not in ("paid", "failed", "unknown"):
             raise ValidationAppError(
@@ -229,11 +250,17 @@ class OrderService:
             self.db.execute(text("BEGIN IMMEDIATE"))
 
         try:
-            # Re-check idempotency inside the write lock
+            # Check only within the write lock so parallel requests cannot both create orders.
             existing_idem = self.repo.get_idempotency(user.id, payload.idempotency_key)
             if existing_idem:
-                self.db.rollback()
+                # Old records predate request hashes. Preserve replay for those keys.
+                if existing_idem.request_hash and existing_idem.request_hash != request_hash:
+                    raise ConflictError(
+                        "Yêu cầu này đã được dùng cho một đơn khác. Vui lòng kiểm tra đơn đã đặt.",
+                        code="CHECKOUT_KEY_REUSED",
+                    )
                 order_ids = json.loads(existing_idem.order_ids_json)
+                self.db.rollback()
                 return [build_order_out(o) for o in self.repo.get_orders_by_ids(order_ids)]
 
             # 2. Validate address ownership
@@ -269,7 +296,7 @@ class OrderService:
                         f"Gian hàng '{s.name}' hiện không còn hoạt động.",
                         code="SHOP_UNAVAILABLE",
                     )
-                if p.status != "approved" or p.is_archived or not v.is_active:
+                if p.status != "approved" or p.is_archived or not p.category.is_active or not v.is_active:
                     raise ConflictError(
                         f"Sản phẩm '{p.name} - {v.name}' hiện không còn mở bán.",
                         code="LISTING_UNAVAILABLE",
@@ -480,6 +507,7 @@ class OrderService:
                 CheckoutIdempotency(
                     user_id=user.id,
                     idempotency_key=payload.idempotency_key,
+                    request_hash=request_hash,
                     order_ids_json=json.dumps(created_ids),
                 )
             )
@@ -508,6 +536,19 @@ class OrderService:
             raise ForbiddenError("Bạn không có quyền xem đơn hàng này.")
         return build_order_out(o)
 
+    def refund_cancelled_order(self, order: Order, actor_id: int) -> None:
+        order.payment_status = "refunded"
+        order.payment_events.append(
+            PaymentEvent(
+                method=order.payment_method,
+                event_type="refund_completed",
+                amount=order.total_amount,
+                status="refunded",
+                note="Hoàn tiền mô phỏng do hủy đơn trước bàn giao",
+                actor_id=actor_id,
+            )
+        )
+
     def cancel_order(self, user: User, order_id: int, payload: CancelOrderRequest) -> OrderOut:
         o = self.repo.get_order_by_id(order_id)
         if not o or o.customer_id != user.id:
@@ -524,18 +565,7 @@ class OrderService:
         self._release_reserved_inventory_once(o, user.id, f"Khách hủy đơn {o.order_code}: {o.cancel_reason}")
 
         if o.payment_status == "paid":
-            o.payment_status = "refunded"
-            self.db.add(
-                PaymentEvent(
-                    order_id=o.id,
-                    method=o.payment_method,
-                    event_type="refund_completed",
-                    amount=o.total_amount,
-                    status="refunded",
-                    note="Hoàn tiền mô phỏng do hủy đơn trước bàn giao",
-                    actor_id=user.id,
-                )
-            )
+            self.refund_cancelled_order(o, user.id)
 
         self.repo.add_audit(
             actor_id=user.id,
@@ -546,7 +576,8 @@ class OrderService:
             detail_json=json.dumps({"reason": o.cancel_reason}, ensure_ascii=False),
         )
         self.db.commit()
-        return build_order_out(self.repo.get_order_by_id(o.id))
+        self.db.expire(o, ["payment_events", "shipment_events"])
+        return build_order_out(o)
 
     def create_return_request(self, user: User, order_id: int, payload: CreateReturnRequest) -> ReturnRequestOut:
         o = self.repo.get_order_by_id(order_id)
@@ -663,14 +694,7 @@ class OrderService:
             # Consume reserved inventory exactly once
             if o.inventory_consumed_at is None:
                 for it in o.items:
-                    self.db.execute(
-                        update(ProductVariant)
-                        .where(
-                            ProductVariant.id == it.variant_id,
-                            ProductVariant.stock_reserved >= it.quantity,
-                        )
-                        .values(stock_reserved=ProductVariant.stock_reserved - it.quantity)
-                    )
+                    self._debit_reserved_stock(it.variant_id, it.quantity, restock=False)
                     self.cat_repo.add_inventory_adjustment(
                         InventoryAdjustment(
                             variant_id=it.variant_id,
@@ -702,7 +726,8 @@ class OrderService:
             entity_id=o.id,
         )
         self.db.commit()
-        return build_order_out(self.repo.get_order_by_id(o.id))
+        self.db.expire(o, ["payment_events", "shipment_events"])
+        return build_order_out(o)
 
     def seller_respond_return(self, user: User, return_id: int, payload: SellerReturnResponseRequest) -> ReturnRequestOut:
         shop = self.cat_repo.get_shop_by_owner(user.id)

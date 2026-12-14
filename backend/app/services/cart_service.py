@@ -40,7 +40,7 @@ class CartService:
             unavailable_reason = None
             if s.status != "approved":
                 unavailable_reason = "Gian hàng đang tạm ngưng hoạt động."
-            elif p.status != "approved" or p.is_archived:
+            elif p.status != "approved" or p.is_archived or not p.category.is_active:
                 unavailable_reason = "Sản phẩm hiện không còn mở bán."
             elif not v.is_active:
                 unavailable_reason = "Phân loại này đã ngừng bán."
@@ -112,13 +112,15 @@ class CartService:
 
     def add_item(self, user: User, payload: CartAddRequest) -> CartOut:
         v = self.cat_repo.get_variant_by_id(payload.variant_id)
-        if not v or not v.is_active or v.product.status != "approved" or v.product.is_archived or v.product.shop.status != "approved":
+        if not v or not v.is_active or v.product.status != "approved" or v.product.is_archived or not v.product.category.is_active or v.product.shop.status != "approved":
             raise NotFoundError("Sản phẩm hoặc phân loại không khả dụng.")
         if v.stock_available <= 0:
             raise ConflictError("Phân loại sản phẩm này đã hết hàng.", code="OUT_OF_STOCK")
 
         existing = self.repo.get_cart_item(user.id, v.id)
         new_qty = (existing.quantity if existing else 0) + payload.quantity
+        if new_qty > 99:
+            raise ValidationAppError("Mỗi phân loại chỉ được đặt tối đa 99 sản phẩm.")
         if new_qty > v.stock_available:
             raise ConflictError(
                 f"Số lượng vượt quá tồn kho hiện tại ({v.stock_available}).",

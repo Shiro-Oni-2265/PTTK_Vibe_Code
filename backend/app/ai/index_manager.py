@@ -1,5 +1,6 @@
 from collections import OrderedDict
 import json
+import logging
 import os
 import re
 import threading
@@ -15,6 +16,7 @@ from app.models.catalog import Product, Shop
 
 
 _INDEX_LOCK = threading.Lock()
+logger = logging.getLogger(__name__)
 _EMBEDDER_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
 _EMBEDDER = None
@@ -124,6 +126,7 @@ class HybridSearchIndex:
         self.embeddings: np.ndarray | None = None
         self._loaded = False
         self._warming_up = False
+        self._build_lock = threading.RLock()
 
     def _build_doc_text(self, p: Product) -> str:
         var_parts = []
@@ -137,26 +140,27 @@ class HybridSearchIndex:
             f"Phân loại: {' ; '.join(var_parts)}"
         )
 
-    def load_from_disk(self) -> bool:
-        with _INDEX_LOCK:
-            if not self.docs_path.exists():
-                return False
-            try:
-                docs = json.loads(self.docs_path.read_text(encoding="utf-8"))
-                _enrich_docs_in_memory(docs)
-                self.docs = docs
-                corpus = [_tokenize(d["text"]) for d in self.docs]
-                self.bm25 = BM25Okapi(corpus) if corpus else None
-                if self.emb_path.exists():
-                    arr = np.load(self.emb_path)
-                    if len(arr) == len(self.docs):
-                        self.embeddings = arr
-                self._loaded = True
-                return True
-            except Exception:
-                return False
+    def _cached_embeddings(self, docs: list[dict]) -> np.ndarray | None:
+        if not docs or not self.emb_path.exists() or not self.docs_path.exists():
+            return None
+        try:
+            cache = json.loads(self.docs_path.read_text(encoding="utf-8"))
+            if not isinstance(cache, dict) or cache.get("model") != settings.embedding_model:
+                return None
+            if cache.get("documents") != docs:
+                return None
+            matrix = np.load(self.emb_path, allow_pickle=False)
+            if matrix.ndim == 2 and len(matrix) == len(docs) and np.isfinite(matrix).all():
+                return matrix
+        except (OSError, ValueError, EOFError):
+            logger.warning("Ignoring unreadable search cache")
+        return None
 
     def rebuild(self, db: Session, compute_embeddings: bool = True) -> int:
+        with self._build_lock:
+            return self._rebuild(db, compute_embeddings)
+
+    def _rebuild(self, db: Session, compute_embeddings: bool) -> int:
         products = list(
             db.scalars(
                 select(Product)
@@ -170,6 +174,7 @@ class HybridSearchIndex:
                     Product.is_archived == False,
                     Shop.status == "approved",
                 )
+                .execution_options(populate_existing=True)
                 .order_by(Product.id.asc())
             ).all()
         )
@@ -187,58 +192,94 @@ class HybridSearchIndex:
         corpus = [_tokenize(d["text"]) for d in docs]
         bm25 = BM25Okapi(corpus) if corpus else None
 
-        emb_matrix = None
-        if compute_embeddings and docs:
-            embedder = _get_embedder()
-            if embedder is not None:
-                # Strictly use "passage: " prefix for multilingual-e5-small
-                passages = [f"passage: {d['text']}" for d in docs]
-                emb_matrix = embedder.encode(
-                    passages,
-                    normalize_embeddings=True,
-                    show_progress_bar=False,
-                    convert_to_numpy=True,
-                ).astype(np.float32)
-
+        # Always read the current catalog. A restored DB or a changed model can
+        # have the same number of rows but a different mapping to vectors.
+        matrix = self._cached_embeddings(docs)
+        _enrich_docs_in_memory(docs)
         with _INDEX_LOCK:
-            self.index_dir.mkdir(parents=True, exist_ok=True)
-            self.docs_path.write_text(json.dumps(docs, ensure_ascii=False), encoding="utf-8")
-            _enrich_docs_in_memory(docs)
             self.docs = docs
             self.bm25 = bm25
-            self.embeddings = emb_matrix
+            self.embeddings = matrix
             self._loaded = True
-            if emb_matrix is not None:
-                np.save(self.emb_path, emb_matrix)
-            elif self.emb_path.exists():
-                self.emb_path.unlink()
-
+        if compute_embeddings and matrix is None and docs:
+            self._encode_documents(docs)
         return len(docs)
 
-    def ensure_loaded(self, db: Session) -> None:
-        if not self._loaded:
-            if not self.load_from_disk():
-                self.rebuild(db, compute_embeddings=True)
+    def _encode_documents(self, docs: list[dict]) -> None:
+        embedder = _get_embedder()
+        if embedder is None:
+            return
+        try:
+            matrix = embedder.encode(
+                [f"passage: {d['text']}" for d in docs],
+                normalize_embeddings=True,
+                show_progress_bar=False,
+                convert_to_numpy=True,
+            ).astype(np.float32)
+        except Exception:
+            logger.exception("Embedding failed, retaining keyword search")
+            return
 
-    def warmup(self) -> None:
-        if not self._loaded:
-            self.load_from_disk()
-        emb = _get_embedder()
-        if emb is not None:
-            _encode_query_cached(emb, "áo khoác")
+        with self._build_lock:
+            # Discard an older generation if another edit arrived during inference.
+            if self.docs is not docs:
+                return
+            with _INDEX_LOCK:
+                self.embeddings = matrix
+            cache = {
+                "model": settings.embedding_model,
+                "documents": [
+                    {key: d[key] for key in ("product_id", "category_slug", "name", "text")}
+                    for d in docs
+                ],
+            }
+            try:
+                self.index_dir.mkdir(parents=True, exist_ok=True)
+                # Invalidate the manifest before replacing its matrix.
+                self.docs_path.unlink(missing_ok=True)
+                np.save(self.emb_path, matrix)
+                self.docs_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                logger.warning("Search cache unavailable, using in-memory index")
+
+    def refresh_catalog(self, db: Session) -> None:
+        self.rebuild(db, compute_embeddings=False)
+        if settings.ai_warmup_on_startup and settings.app_env != "test":
+            self.start_background_warmup()
+
+    def ensure_loaded(self, db: Session) -> None:
+        if self._loaded:
+            return
+        with self._build_lock:
+            if not self._loaded:
+                self._rebuild(db, compute_embeddings=True)
 
     def start_background_warmup(self) -> None:
-        if self._warming_up or is_embedder_loaded():
-            return
-        self._warming_up = True
+        with _INDEX_LOCK:
+            if self._warming_up or not self.docs:
+                return
+            self._warming_up = True
 
         def _worker():
             try:
-                self.warmup()
+                while True:
+                    with _INDEX_LOCK:
+                        docs = self.docs
+                        needs_matrix = self.embeddings is None
+                    if docs and needs_matrix:
+                        self._encode_documents(docs)
+                    elif docs:
+                        embedder = _get_embedder()
+                        if embedder is not None:
+                            _encode_query_cached(embedder, "áo khoác")
+                    with _INDEX_LOCK:
+                        if self.docs is docs:
+                            self._warming_up = False
+                            return
             except Exception:
-                pass
-            finally:
-                self._warming_up = False
+                logger.exception("Search warmup failed")
+                with _INDEX_LOCK:
+                    self._warming_up = False
 
         threading.Thread(target=_worker, daemon=True, name="bm-e5-warmup").start()
 
@@ -248,18 +289,27 @@ class HybridSearchIndex:
         query: str,
         *,
         exclude_terms: list[str] | None = None,
-        top_k: int = 60,
+        top_k: int | None = 60,
         use_embeddings: bool = True,
     ) -> tuple[list[int], str]:
         self.ensure_loaded(db)
-        if not self.docs or not query.strip():
+        with _INDEX_LOCK:
+            docs, bm25, embeddings = self.docs, self.bm25, self.embeddings
+        if not docs:
             return [], "sql_filter"
+        exclusions = [strip_accents(t.strip()) for t in (exclude_terms or []) if t.strip()]
+
+        def excluded(doc: dict) -> bool:
+            return any(re.search(rf"\b{re.escape(term)}\b", doc["text_norm"]) for term in exclusions)
+
+        if not query.strip():
+            return [doc["product_id"] for doc in docs if not excluded(doc)][:top_k], "sql_filter"
 
         q_tokens = _tokenize(query, drop_stopwords=True)
-        n = len(self.docs)
+        n = len(docs)
 
         # 1. BM25 ranking
-        bm25_scores = self.bm25.get_scores(q_tokens) if self.bm25 and q_tokens else np.zeros(n)
+        bm25_scores = bm25.get_scores(q_tokens) if bm25 and q_tokens else np.zeros(n)
         max_bm25 = float(np.max(bm25_scores)) if n > 0 else 0.0
         bm25_cutoff = max(4.2, 0.30 * max_bm25) if max_bm25 > 0 else 0.0
         bm25_order = np.argsort(-bm25_scores)
@@ -278,9 +328,9 @@ class HybridSearchIndex:
         title_rank: dict[int, int] = {}
         if q_words:
             title_scored: list[tuple[float, int]] = []
-            for idx, doc in enumerate(self.docs):
+            for idx, doc in enumerate(docs):
                 name_norm = doc.get("name_norm") or re.sub(r"\s+", " ", strip_accents(doc["name"])).strip()
-                if q_norm in name_norm:
+                if re.search(rf"\b{re.escape(q_norm)}\b", name_norm):
                     title_scored.append((2.0, idx))
                 else:
                     matched_words = sum(1 for w in q_words if re.search(rf"\b{re.escape(w)}\b", name_norm))
@@ -297,14 +347,19 @@ class HybridSearchIndex:
         # 2. Dense E5 cosine similarity ranking ("query: " prefix) with adaptive distribution gate
         e5_rank: dict[int, int] = {}
         mode = "bm25_fallback"
-        if use_embeddings and self.embeddings is not None and len(self.embeddings) == n:
+        if use_embeddings and embeddings is not None and len(embeddings) == n:
             if self._warming_up and not is_embedder_loaded():
                 mode = "bm25_warmup"
             else:
                 embedder = _get_embedder()
                 if embedder is not None:
-                    q_vec = _encode_query_cached(embedder, query)
-                    cos_scores = self.embeddings @ q_vec
+                    try:
+                        q_vec = _encode_query_cached(embedder, query)
+                        cos_scores = embeddings @ q_vec
+                    except (RuntimeError, ValueError, OSError):
+                        logger.warning("Query embedding failed, using keyword search")
+                        return self.search_rrf(db, query, exclude_terms=exclude_terms,
+                                               top_k=top_k, use_embeddings=False)
                     max_cos = float(np.max(cos_scores))
                     med_cos = float(np.median(cos_scores))
                     # E5 scores cluster tightly around ~0.80; require both high absolute similarity and clear margin above corpus median
@@ -321,14 +376,12 @@ class HybridSearchIndex:
         rrf_scores: dict[int, float] = {}
         k = 60.0
         candidate_indices = set(bm25_rank.keys()) | set(e5_rank.keys()) | set(title_rank.keys())
-        ex_norm = [strip_accents(t) for t in (exclude_terms or []) if t.strip()]
 
         # If exact title matches exist for a multi-word query, dampen items that neither match title nor strong E5
         has_strong_title_hits = len(title_rank) > 0
 
         for idx in candidate_indices:
-            doc_norm = self.docs[idx].get("text_norm") or strip_accents(self.docs[idx]["text"])
-            if any(ex in doc_norm for ex in ex_norm):
+            if excluded(docs[idx]):
                 continue
             if has_strong_title_hits and idx not in title_rank and idx not in e5_rank:
                 # Avoid noisy partial single-token BM25 matches (e.g. "Áo sơ mi" when searching "áo khoác")
@@ -343,7 +396,7 @@ class HybridSearchIndex:
             rrf_scores[idx] = score
 
         ranked_indices = sorted(rrf_scores.keys(), key=lambda i: -rrf_scores[i])[:top_k]
-        return [self.docs[i]["product_id"] for i in ranked_indices], mode
+        return [docs[i]["product_id"] for i in ranked_indices], mode
 
 
 hybrid_index = HybridSearchIndex()

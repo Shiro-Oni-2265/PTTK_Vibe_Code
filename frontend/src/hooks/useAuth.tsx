@@ -64,6 +64,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setCsrfToken(null);
     clearPrivateData();
+    qc.setQueryData(['auth', 'me'], null);
   };
 
   const refreshUser = async () => {

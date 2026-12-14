@@ -33,10 +33,9 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
   const [requestingMic, setRequestingMic] = useState(false);
-  const { data: caps } = useQuery({
+  const { data: caps, isLoading: checking } = useQuery({
     queryKey: ['search', 'capabilities'],
     queryFn: () => apiRequest<AICapabilities>('/api/v1/search/capabilities'),
-    enabled: mode === 'voice',
     staleTime: 60_000,
   });
 
@@ -60,6 +59,10 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
   useEffect(() => () => {
     if (imagePreview) URL.revokeObjectURL(imagePreview);
   }, [imagePreview]);
+
+  const voiceReady = caps?.voice_stt_ready && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
+  const imageReady = caps?.vision_ai_ready;
+  const available = mode === 'voice' ? voiceReady : imageReady;
 
   const startRecording = async () => {
     setError(null);
@@ -158,15 +161,15 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!text.trim() && (mode !== 'image' || !imageFile)) {
-      setError('Vui lòng ghi âm/nhập mô tả hoặc tải lên một ảnh sản phẩm.');
+    if (!text.trim() && (mode !== 'image' || !imageReady || !imageFile)) {
+      setError('Vui lòng nhập mô tả sản phẩm cần tìm.');
       return;
     }
     setInterpreting(true);
     try {
       const fd = new FormData();
       if (text.trim()) fd.append('text', text.trim());
-      if (mode === 'image' && imageFile) fd.append('image', imageFile);
+      if (mode === 'image' && imageReady && imageFile) fd.append('image', imageFile);
 
       const res = await apiRequest<SearchInterpretResponse>('/api/v1/search/interpret', {
         method: 'POST',
@@ -175,7 +178,6 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
 
       const params = new URLSearchParams();
       if (res.intent.normalized_query) params.set('q', res.intent.normalized_query);
-      if (res.intent.category_slug) params.set('category', res.intent.category_slug);
       if (res.intent.min_price) params.set('min_price', String(res.intent.min_price));
       if (res.intent.max_price) params.set('max_price', String(res.intent.max_price));
 
@@ -237,7 +239,14 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          {mode === 'voice' && (
+          {!available && (
+            <p role="status" className="rounded-xl bg-bm-bg p-4 text-sm text-bm-text-muted">
+              {checking ? 'Đang kiểm tra dịch vụ tìm kiếm…' :
+                (mode === 'voice' ? 'Tìm bằng giọng nói' : 'Tìm bằng ảnh') +
+                ' hiện chưa khả dụng. Bạn vẫn có thể nhập mô tả và khoảng giá bằng tiếng Việt.'}
+            </p>
+          )}
+          {mode === 'voice' && (voiceReady || recording || requestingMic || transcribing) && (
             <div className="rounded-xl bg-bm-bg border border-bm-border p-4 flex flex-col items-center text-center">
               <button
                 type="button"
@@ -279,7 +288,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
             </div>
           )}
 
-          {mode === 'image' && (
+          {mode === 'image' && imageReady && (
             <div
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
@@ -316,7 +325,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
                 <div className="py-4">
                   <Upload className="h-8 w-8 text-bm-primary mx-auto mb-2" />
                   <p className="text-sm font-medium text-bm-text">Kéo thả ảnh vào đây hoặc chọn từ máy</p>
-                  <p className="text-xs text-bm-text-muted mt-1">Hỗ trợ JPG, PNG, WEBP (tối đa 5MB). Ảnh chỉ dùng tìm kiếm và xóa ngay sau xử lý.</p>
+                  <p className="text-xs text-bm-text-muted mt-1">Hỗ trợ JPG, PNG, WEBP (tối đa 5MB). Ảnh được thu nhỏ trước khi phân tích.</p>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
@@ -338,7 +347,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
 
           <div>
             <label htmlFor="intent-text" className="block text-xs font-semibold text-bm-text mb-1.5">
-              {mode === 'voice'
+              {mode === 'voice' || !imageReady
                 ? 'Nội dung tìm kiếm'
                 : 'Mô tả bổ sung (tùy chọn)'}
             </label>
@@ -355,6 +364,9 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
             />
           </div>
 
+          {caps?.gemini_interpret_enabled !== false && (
+            <p className="text-xs text-bm-text-muted">Hệ thống có thể gửi mô tả và ảnh bạn chọn đến Google Gemini để phân tích.</p>
+          )}
           {error && (
             <div className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-bm-sale">
               {error}
@@ -375,7 +387,7 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
               className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold bm-btn-primary disabled:opacity-60 cursor-pointer"
             >
               {interpreting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-              {interpreting ? 'AI đang phân tích...' : 'Tìm với AI'}
+              {interpreting ? 'Đang phân tích…' : caps?.text_ai_ready ? 'Tìm với AI' : 'Tìm sản phẩm'}
             </button>
           </div>
         </form>

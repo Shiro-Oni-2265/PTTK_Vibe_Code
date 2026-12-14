@@ -6,7 +6,8 @@ export function formatVND(amount: number | null | undefined): string {
 export function formatVnDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   try {
-    const d = new Date(iso);
+    // SQLite returns UTC timestamps without their offset.
+    const d = new Date(/(Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : iso + 'Z');
     return new Intl.DateTimeFormat('vi-VN', {
       timeZone: 'Asia/Ho_Chi_Minh',
       day: '2-digit',

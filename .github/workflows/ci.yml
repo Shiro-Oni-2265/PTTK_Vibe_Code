@@ -1,0 +1,74 @@
+name: Băng Market CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-*.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install API and test dependencies
+        working-directory: backend
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-test.txt
+      - name: Test backend and migration round trip
+        working-directory: backend
+        run: |
+          .venv/bin/python -m pytest tests -q
+          export DATABASE_URL="sqlite:///$RUNNER_TEMP/migrations.db"
+          .venv/bin/python -m alembic upgrade head
+          .venv/bin/python -m alembic downgrade -1
+          .venv/bin/python -m alembic upgrade head
+          .venv/bin/python -m alembic check
+      - name: Build web and test in Chromium
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bang-market-web
+          path: frontend/dist/
+          retention-days: 7
+
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MARKET_DOMAIN: shop.example.org
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate production images on an empty temporary volume
+        run: |
+          docker compose config --quiet
+          docker compose build
+          docker compose run --rm api python -m alembic upgrade head
+          docker compose run --rm api python -c 'import secrets; from scripts.bootstrap_admin import bootstrap; bootstrap("ci@example.org", secrets.token_urlsafe(32))'
+          docker compose up --wait --wait-timeout 90 api
+          docker compose run --rm --no-deps web caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - if: failure()
+        run: docker compose logs --tail=100
+      - if: always()
+        run: docker compose down --volumes

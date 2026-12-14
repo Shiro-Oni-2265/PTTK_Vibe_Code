@@ -3,7 +3,7 @@ import re
 import uuid
 from pathlib import Path
 from fastapi import UploadFile
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.core.config import settings
 from app.core.exceptions import ValidationAppError
@@ -45,6 +45,7 @@ async def save_validated_image(file: UploadFile, subfolder: str, owner_id: int) 
                     "Chỉ chấp nhận ảnh định dạng JPG, PNG hoặc WEBP.",
                     field_errors={"file": "Định dạng ảnh không hợp lệ."},
                 )
+            img = ImageOps.exif_transpose(img)
             # Re-encode cleanly to strip any malformed metadata
             if fmt == "JPEG" and img.mode not in ("RGB", "L"):
                 img = img.convert("RGB")

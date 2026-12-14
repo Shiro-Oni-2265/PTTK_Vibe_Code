@@ -5,12 +5,12 @@ from app.schemas.catalog import ProductCardOut
 
 
 class SearchIntent(BaseModel):
-    normalized_query: str = ""
+    normalized_query: str = Field(default="", max_length=1200)
     category_slug: str | None = None
     attributes: dict[str, str] = Field(default_factory=dict)
-    min_price: int | None = None
-    max_price: int | None = None
-    exclude_terms: list[str] = Field(default_factory=list)
+    min_price: int | None = Field(default=None, ge=0, le=10**12)
+    max_price: int | None = Field(default=None, ge=0, le=10**12)
+    exclude_terms: list[str] = Field(default_factory=list, max_length=200)
     clarification_needed: str | None = None
     image_description: str | None = None
     source: str = "keyword"  # qwen_vl | rule_fallback | keyword
@@ -27,11 +27,11 @@ class SearchExecuteRequest(BaseModel):
     intent: SearchIntent
     category_slug: str | None = None
     shop_slug: str | None = None
-    min_price: int | None = None
-    max_price: int | None = None
+    min_price: int | None = Field(default=None, ge=0, le=10**12)
+    max_price: int | None = Field(default=None, ge=0, le=10**12)
     in_stock_only: bool = False
     sort: str = "relevant"
-    page: int = Field(default=1, ge=1)
+    page: int = Field(default=1, ge=1, le=1_000_000)
     page_size: int = Field(default=20, ge=1, le=60)
 
 
@@ -60,6 +60,7 @@ class AICapabilitiesResponse(BaseModel):
     vision_ai_ready: bool
     voice_stt_ready: bool
     gemini_stt_ready: bool = False
+    gemini_interpret_enabled: bool = False
     stt_provider: str = "whisper_local"
     embedding_ready: bool
     index_document_count: int

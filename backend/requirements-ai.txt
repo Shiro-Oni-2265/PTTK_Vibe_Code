@@ -1,0 +1,5 @@
+-r requirements-core.txt
+# Optional local speech recognition and semantic retrieval.
+faster-whisper==1.1.1
+sentence-transformers==4.1.0
+transformers==4.53.3

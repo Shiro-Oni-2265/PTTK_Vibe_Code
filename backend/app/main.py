@@ -1,5 +1,4 @@
-import os
-import sys
+import logging
 from pathlib import Path
 from contextlib import asynccontextmanager
 from collections import OrderedDict, deque
@@ -18,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from app.ai.index_manager import hybrid_index
 from app.core.config import settings
 from app.core.exceptions import AppError
-from app.routers import admin, auth, cart_orders, catalog, search, seller
+from app.routers import admin, auth, cart_orders, catalog, operations, search, seller
 
 
 @asynccontextmanager
@@ -35,14 +34,8 @@ async def lifespan(app: FastAPI):
             or not db.scalar(select(User.id).filter_by(role="admin", is_active=True).limit(1))
         ):
             raise RuntimeError("Use a clean database and run python -m scripts.bootstrap_admin")
-    if (
-        settings.ai_warmup_on_startup
-        and not settings.production
-        and "PYTEST_CURRENT_TEST" not in os.environ
-        and "pytest" not in sys.modules
-    ):
-        hybrid_index.load_from_disk()
-        hybrid_index.start_background_warmup()
+        if settings.ai_warmup_on_startup and settings.app_env != "test":
+            hybrid_index.refresh_catalog(db)
     yield
 
 
@@ -68,14 +61,14 @@ def create_app() -> FastAPI:
         # Single-worker deployment. Only the loopback proxy may supply client IPs.
         buckets = OrderedDict()
 
-        @app.middleware("http")
-        async def production_policy(request: Request, call_next):
-            path = request.url.path.rstrip("/")
+        logger = logging.getLogger("uvicorn.error")
+
+        def check_policy(request: Request, path: str) -> JSONResponse | None:
             if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
                 origin = request.headers.get("origin")
                 if origin and origin != settings.frontend_origin:
                     return JSONResponse({"code": "ORIGIN_DENIED", "message": "Nguồn yêu cầu không hợp lệ."}, 403)
-                if path.startswith(("/api/v1/auth/", "/api/v1/search/", "/api/v1/uploads/")):
+                if path == "/api/v1/search" or path.startswith(("/api/v1/auth/", "/api/v1/search/", "/api/v1/uploads/")):
                     key = (request.client.host if request.client else "unknown", path)
                     now = monotonic()
                     hits = buckets.setdefault(key, deque())
@@ -84,11 +77,28 @@ def create_app() -> FastAPI:
                         buckets.popitem(last=False)
                     while hits and hits[0] <= now - 60:
                         hits.popleft()
-                    if len(hits) >= 12:
+                    if len(hits) >= (60 if path == "/api/v1/search" else 12):
                         return JSONResponse({"code": "RATE_LIMIT", "message": "Quá nhiều yêu cầu. Vui lòng thử lại sau một phút."},
                                             429, headers={"Retry-After": "60"})
                     hits.append(now)
-            response = await call_next(request)
+            return None
+
+        @app.middleware("http")
+        async def production_policy(request: Request, call_next):
+            started = monotonic()
+            path = request.url.path.rstrip("/")
+            response = check_policy(request, path)
+            status = 500
+            try:
+                if response is None:
+                    response = await call_next(request)
+                status = response.status_code
+            finally:
+                # The route template omits IDs, query strings, uploads and user input.
+                route = getattr(request.scope.get("route"), "path", "-")
+                if status >= 400 or path not in {"/api/v1/ready", "/api/v1/health"}:
+                    logger.info("method=%s route=%s status=%d duration_ms=%.1f",
+                                request.method, route, status, 1000 * (monotonic() - started))
             response.headers["X-Content-Type-Options"] = "nosniff"
             if path.startswith("/api/"):
                 response.headers["Cache-Control"] = "no-store"
@@ -138,6 +148,7 @@ def create_app() -> FastAPI:
     app.include_router(seller.router)
     app.include_router(admin.router)
     app.include_router(search.router)
+    app.include_router(operations.router)
 
     # Return evidence is served only by the authenticated API.
     for url, directory in [

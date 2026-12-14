@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationAppError
 from app.models.catalog import (
+    Category,
     InventoryAdjustment,
     Product,
     ProductImage,
@@ -45,13 +46,27 @@ def _safe_json_dict(raw: str | None) -> dict:
         return {}
 
 
-def build_product_card(p: Product, rating_map: dict[int, tuple[float, int]]) -> ProductCardOut:
-    active_vars = [v for v in p.variants if v.is_active] or p.variants
-    min_price = min((v.price for v in active_vars), default=0)
-    max_price = max((v.price for v in active_vars), default=0)
-    orig_candidates = [v.original_price for v in active_vars if v.original_price and v.original_price > v.price]
-    original_price = min(orig_candidates) if orig_candidates else None
-    total_stock = sum(v.stock_available for v in active_vars)
+def build_product_card(
+    p: Product,
+    rating_map: dict[int, tuple[float, int]],
+    *,
+    min_price: int | None = None,
+    max_price: int | None = None,
+    in_stock_only: bool = False,
+) -> ProductCardOut:
+    matches = [
+        v for v in p.variants
+        if v.is_active
+        and (min_price is None or v.price >= min_price)
+        and (max_price is None or v.price <= max_price)
+        and (not in_stock_only or v.stock_available > 0)
+    ]
+    cheapest = min(matches, key=lambda v: (v.price, v.stock_available == 0, v.id), default=None)
+    original_price = cheapest.original_price if cheapest else None
+    if original_price is not None and original_price <= cheapest.price:
+        original_price = None
+    filtered = min_price is not None or max_price is not None or in_stock_only
+    total_stock = sum(v.stock_available for v in matches)
     primary_img = next((img.url for img in p.images if img.is_primary), None)
     thumb = primary_img or (p.images[0].url if p.images else None)
     avg_rating, rev_cnt = rating_map.get(p.id, (0.0, 0))
@@ -64,8 +79,9 @@ def build_product_card(p: Product, rating_map: dict[int, tuple[float, int]]) -> 
         status=p.status,
         is_featured=p.is_featured,
         thumbnail_url=thumb,
-        min_price=min_price,
-        max_price=max_price,
+        min_price=cheapest.price if cheapest else 0,
+        matched_variant_id=cheapest.id if filtered and cheapest else None,
+        max_price=max((v.price for v in matches), default=0),
         original_price=original_price,
         total_stock=total_stock,
         rating_avg=avg_rating,
@@ -144,8 +160,9 @@ class CatalogService:
         shops = self.repo.list_shops(status="approved")
         counts = dict(
             self.db.execute(
-                select(Product.shop_id, func.count(Product.id))
-                .where(Product.status == "approved", Product.is_archived == False)
+                select(Product.shop_id, func.count(Product.id)).join(Product.category)
+                .where(Product.status == "approved", Product.is_archived.is_(False), Category.is_active.is_(True),
+                       Product.variants.any(ProductVariant.is_active.is_(True)))
                 .group_by(Product.shop_id)
             ).all()
         )
@@ -172,7 +189,9 @@ class CatalogService:
             raise NotFoundError("Không tìm thấy gian hàng.")
         cnt = int(
             self.db.scalar(
-                select(func.count(Product.id)).where(
+                select(func.count(Product.id)).join(Product.category).where(
+                    Category.is_active.is_(True),
+                    Product.variants.any(ProductVariant.is_active.is_(True)),
                     Product.shop_id == s.id,
                     Product.status == "approved",
                     Product.is_archived == False,
@@ -225,7 +244,10 @@ class CatalogService:
         rating_map = self.repo.get_rating_stats_map([p.id for p in products])
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
         return PaginatedProductsOut(
-            items=[build_product_card(p, rating_map) for p in products],
+            items=[
+                build_product_card(p, rating_map, min_price=min_price, max_price=max_price, in_stock_only=in_stock_only)
+                for p in products
+            ],
             total=total,
             page=page,
             page_size=page_size,
@@ -238,7 +260,8 @@ class CatalogService:
             if slug_or_id.isdigit()
             else self.repo.get_product_by_slug(slug_or_id)
         )
-        if not p or p.status != "approved" or p.is_archived or not p.shop or p.shop.status != "approved":
+        if (not p or p.status != "approved" or p.is_archived or not p.shop or p.shop.status != "approved"
+                or not p.category.is_active or not any(v.is_active for v in p.variants)):
             raise NotFoundError("Sản phẩm không tồn tại hoặc chưa được mở bán.")
         rating_map = self.repo.get_rating_stats_map([p.id])
         raw_reviews = self.commerce_repo.list_product_reviews(p.id)
@@ -299,7 +322,7 @@ class CatalogService:
     def create_seller_product(self, user: User, payload: ProductCreateRequest) -> ProductDetailOut:
         shop = self._require_seller_shop(user)
         cat = self.repo.get_category_by_id(payload.category_id)
-        if not cat:
+        if not cat or not cat.is_active:
             raise ValidationAppError("Danh mục không hợp lệ.", field_errors={"category_id": "Danh mục không tồn tại."})
 
         # Validate unique SKUs
@@ -383,9 +406,10 @@ class CatalogService:
             raise ForbiddenError("Bạn không có quyền chỉnh sửa sản phẩm này.")
 
         if payload.category_id is not None:
-            if not self.repo.get_category_by_id(payload.category_id):
+            category = self.repo.get_category_by_id(payload.category_id)
+            if not category or not category.is_active:
                 raise ValidationAppError("Danh mục không tồn tại.")
-            p.category_id = payload.category_id
+            p.category = category
         if payload.name is not None:
             p.name = payload.name.strip()
         if payload.brand is not None:

@@ -1,0 +1,42 @@
+services:
+  api:
+    build:
+      context: .
+      target: api
+    environment:
+      APP_ENV: production
+      FRONTEND_ORIGIN: "https://${MARKET_DOMAIN:?Set MARKET_DOMAIN to a DNS name}"
+      DATABASE_URL: sqlite:////data/market.db
+      HF_HOME: /data/huggingface
+    volumes:
+      - market:/data
+    # Caddy shares this network namespace. Only HTTP and HTTPS are published.
+    ports:
+      - "80:80"
+      - "443:443"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8008/api/v1/ready', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+  web:
+    build:
+      context: .
+      target: web
+    network_mode: "service:api"
+    depends_on:
+      api:
+        condition: service_healthy
+        restart: true
+    environment:
+      MARKET_DOMAIN: "${MARKET_DOMAIN:?Set MARKET_DOMAIN to a DNS name}"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+volumes:
+  market:
+  caddy_data:
+  caddy_config:

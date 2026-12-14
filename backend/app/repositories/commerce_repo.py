@@ -1,4 +1,8 @@
-from sqlalchemy import desc, select
+from datetime import datetime, time, timedelta, timezone
+
+from sqlalchemy import desc, func, select
+
+from app.core.time_utils import VN_TZ, utc_now
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.catalog import Product, ProductVariant
@@ -31,6 +35,7 @@ class CommerceRepository:
                     selectinload(CartItem.variant)
                     .selectinload(ProductVariant.product)
                     .selectinload(Product.images),
+                    selectinload(CartItem.variant).selectinload(ProductVariant.product).selectinload(Product.category),
                 )
                 .where(CartItem.user_id == user_id)
                 .order_by(CartItem.created_at.desc(), CartItem.id.desc())
@@ -122,6 +127,51 @@ class CommerceRepository:
         if payment_status:
             stmt = stmt.where(Order.payment_status == payment_status)
         return list(self.db.scalars(stmt).all())
+
+    def delivery_trend(self, days: int, shop_id: int | None = None) -> list[dict]:
+        # SQLite stores timestamps in UTC. Filter on the indexed column before grouping by VN day.
+        today = utc_now().astimezone(VN_TZ).date()
+        first = today - timedelta(days=days - 1)
+        start = datetime.combine(first, time.min, tzinfo=VN_TZ).astimezone(timezone.utc)
+        day = func.date(Order.delivered_at, "+7 hours")
+        stmt = (
+            select(day, func.count(Order.id), func.sum(Order.subtotal))
+            .where(Order.order_status == "delivered", Order.delivered_at >= start,
+                   Order.delivered_at < start + timedelta(days=days))
+            .group_by(day)
+        )
+        if shop_id is not None:
+            stmt = stmt.where(Order.shop_id == shop_id)
+        totals = {date: (count, amount) for date, count, amount in self.db.execute(stmt)}
+        result = []
+        for offset in range(days):
+            date = (first + timedelta(days=offset)).isoformat()
+            count, amount = totals.get(date, (0, 0))
+            result.append({"date": date, "orders": count, "amount": amount})
+        return result
+
+    def order_page(
+        self, *, shop_id: int | None, status: str | None, code: str, page: int, page_size: int
+    ) -> tuple[list[Order], int]:
+        filters = []
+        if shop_id is not None:
+            filters.append(Order.shop_id == shop_id)
+        if status == "unknown":
+            filters.append(Order.payment_status == "unknown")
+        elif status == "cod_due":
+            filters.extend([Order.shipment_status == "delivered", Order.payment_method == "cod",
+                            Order.payment_status == "unpaid"])
+        elif status:
+            filters.append(Order.order_status == status)
+        if code.strip():
+            filters.append(Order.order_code.contains(code.strip().upper(), autoescape=True))
+        total = self.db.scalar(select(func.count(Order.id)).where(*filters))
+        stmt = (
+            select(Order).where(*filters).options(*self._order_options())
+            .order_by(desc(Order.created_at), desc(Order.id))
+            .offset((page - 1) * page_size).limit(page_size)
+        )
+        return list(self.db.scalars(stmt)), total
 
     # Reviews
     def list_product_reviews(self, product_id: int) -> list[Review]:

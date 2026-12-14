@@ -22,3 +22,6 @@ frontend/test-results/
 frontend/playwright-report/
 __pycache__/
 *.pyc
+*.tsbuildinfo
+deploy/production.env
+backend/.coverage

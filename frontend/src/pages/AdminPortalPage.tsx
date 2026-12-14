@@ -4,16 +4,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BarChart3, CheckCircle2, ClipboardList, FileText, HelpCircle, RotateCcw, ShieldCheck, Store, Wallet } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api';
 import { formatVND, formatVnDateTime, ORDER_STATUS_LABELS, PAYMENT_STATUS_LABELS } from '@/lib/format';
-import type { Order, ProductDetail, ReturnRequest, Shop, SupportTicket } from '@/types/api';
-import { LoadingState } from '@/components/StateViews';
+import type { ProductDetail, ReturnRequest, Shop, SupportTicket } from '@/types/api';
+import { DeliveryChart } from '@/components/DeliveryChart';
+import { PortalOrders } from '@/components/PortalOrders';
+import { ErrorState, LoadingState } from '@/components/StateViews';
 
 export function AdminPortalPage() {
   const qc = useQueryClient();
   const [tab, setTab] = useState<'reports' | 'moderation' | 'orders' | 'returns' | 'settlements' | 'support' | 'audit'>('reports');
+  const [orderFilter, setOrderFilter] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const { data: reports, isLoading } = useQuery({
+  const { data: reports, isLoading, isError, refetch } = useQuery({
     queryKey: ['admin', 'reports'],
     queryFn: () => apiRequest<Record<string, number>>('/api/v1/admin/reports'),
   });
@@ -28,12 +31,6 @@ export function AdminPortalPage() {
     queryKey: ['admin', 'products'],
     queryFn: () => apiRequest<ProductDetail[]>('/api/v1/admin/products?status=pending'),
     enabled: tab === 'moderation',
-  });
-
-  const { data: orders = [] } = useQuery({
-    queryKey: ['admin', 'orders'],
-    queryFn: () => apiRequest<Order[]>('/api/v1/admin/orders'),
-    enabled: tab === 'orders',
   });
 
   const { data: returns = [] } = useQuery({
@@ -76,6 +73,7 @@ export function AdminPortalPage() {
     onError: (e) => setErr(e.message === 'cancelled' ? null : e instanceof ApiError ? e.message : 'Thao tác thất bại.'),
   });
 
+  if (isError) return <ErrorState onRetry={() => refetch()} />;
   if (isLoading) return <div className="bm-container px-4 py-6"><LoadingState /></div>;
 
   return (
@@ -101,7 +99,10 @@ export function AdminPortalPage() {
                 key={t.id}
                 type="button"
                 aria-pressed={tab === t.id}
-                onClick={() => setTab(t.id as typeof tab)}
+                onClick={() => {
+                  setOrderFilter('');
+                  setTab(t.id as typeof tab);
+                }}
 
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -135,6 +136,7 @@ export function AdminPortalPage() {
               <p className="text-xl font-bold text-emerald-700 mt-1">{formatVND(reports.payout_total)}</p>
             </div>
           </div>
+          <DeliveryChart role="admin" />
           <h2 className="pt-5 text-lg font-semibold">Cần xử lý</h2>
           <div className="work-queue">
             {([
@@ -143,7 +145,10 @@ export function AdminPortalPage() {
               ['Thanh toán chờ đối soát', reports.unknown_payments, 'orders'],
               ['Yêu cầu trả hàng', reports.open_returns, 'returns'],
             ] as const).map(([label, count, destination]) => (
-              <button key={label} onClick={() => setTab(destination)}>
+              <button key={label} onClick={() => {
+                setOrderFilter(destination === 'orders' ? 'unknown' : '');
+                setTab(destination);
+              }}>
                 {label}<strong>{count}</strong><ChevronRight size={18} />
               </button>
             ))}
@@ -164,7 +169,7 @@ export function AdminPortalPage() {
                 {s.status !== 'approved' && (
                   <button
                     type="button"
-                    onClick={() => runAction.mutate({ url: `/api/v1/admin/shops/${s.id}/moderate`, body: { action: 'approve' } })}
+                    disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/shops/${s.id}/moderate`, body: { action: 'approve' } })}
                     className="px-3 py-1.5 rounded-lg font-semibold bm-btn-primary cursor-pointer"
                   >
                     Duyệt shop
@@ -188,14 +193,14 @@ export function AdminPortalPage() {
                   <div className="flex gap-1.5">
                     <button
                       type="button"
-                      onClick={() => runAction.mutate({ url: `/api/v1/admin/products/${p.id}/moderate`, body: { action: 'approve' } })}
+                      disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/products/${p.id}/moderate`, body: { action: 'approve' } })}
                       className="px-3 py-1.5 rounded-lg font-semibold bm-btn-primary cursor-pointer"
                     >
                       Duyệt
                     </button>
                     <button
                       type="button"
-                      onClick={() => runAction.mutate({ url: `/api/v1/admin/products/${p.id}/moderate`, body: { action: 'reject', reason: 'Thiếu thông tin sản phẩm' } })}
+                      disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/products/${p.id}/moderate`, body: { action: 'reject', reason: 'Thiếu thông tin sản phẩm' } })}
                       className="px-3 py-1.5 rounded-lg font-semibold border border-rose-200 text-bm-sale cursor-pointer"
                     >
                       Từ chối
@@ -209,8 +214,8 @@ export function AdminPortalPage() {
       )}
 
       {tab === 'orders' && (
-        <div className="space-y-3">
-          {orders.map((o) => {
+        <PortalOrders role="admin" initialStatus={orderFilter}>
+          {(o) => {
             const st = ORDER_STATUS_LABELS[o.order_status] || { label: o.order_status, cls: 'bg-slate-100' };
             const pt = PAYMENT_STATUS_LABELS[o.payment_status] || { label: o.payment_status, cls: 'bg-slate-100' };
             return (
@@ -231,17 +236,17 @@ export function AdminPortalPage() {
                     <>
                       <button
                         type="button"
-                        onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/reconcile-payment`, body: { outcome: 'paid', note: 'Đã xác nhận tiền vào hệ thống' } })}
+                        disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/reconcile-payment`, body: { outcome: 'paid', note: 'Đã xác nhận tiền vào hệ thống' } })}
                         className="px-3 py-1.5 rounded-lg font-semibold bg-emerald-600 text-white cursor-pointer"
                       >
-                        Đối soát: Paid
+                        Đã nhận tiền
                       </button>
                       <button
                         type="button"
-                        onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/reconcile-payment`, body: { outcome: 'failed', note: 'Giao dịch không thành công' } })}
+                        disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/reconcile-payment`, body: { outcome: 'failed', note: 'Giao dịch không thành công' } })}
                         className="px-3 py-1.5 rounded-lg font-semibold bg-bm-sale text-white cursor-pointer"
                       >
-                        Đối soát: Failed
+                        Thanh toán thất bại
                       </button>
                     </>
                   )}
@@ -249,14 +254,14 @@ export function AdminPortalPage() {
                     <>
                       <button
                         type="button"
-                        onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/simulate-shipment`, body: { outcome: 'delivered', note: 'Giao hàng thành công' } })}
+                        disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/simulate-shipment`, body: { outcome: 'delivered', note: 'Giao hàng thành công' } })}
                         className="px-3 py-1.5 rounded-lg font-semibold bm-btn-primary cursor-pointer"
                       >
                         {import.meta.env.DEV ? 'Mô phỏng' : 'Xác nhận'}: Giao thành công
                       </button>
                       <button
                         type="button"
-                        onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/simulate-shipment`, body: { outcome: 'delivery_failed', note: 'Không liên lạc được người nhận' } })}
+                        disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/simulate-shipment`, body: { outcome: 'delivery_failed', note: 'Không liên lạc được người nhận' } })}
                         className="px-3 py-1.5 rounded-lg font-semibold border border-rose-200 text-bm-sale cursor-pointer"
                       >
                         {import.meta.env.DEV ? 'Mô phỏng' : 'Xác nhận'}: Giao thất bại
@@ -266,16 +271,19 @@ export function AdminPortalPage() {
                   {o.payment_method === 'cod' && o.shipment_status === 'delivered' && o.payment_status === 'unpaid' && (
                     <button
                       type="button"
-                      onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/collect-cod` })}
+                      disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/collect-cod` })}
                       className="px-3 py-1.5 rounded-lg font-semibold bg-emerald-600 text-white cursor-pointer"
                     >
                       Xác nhận thu COD
                     </button>
                   )}
-                  {o.order_status === 'delivered' && o.settlement_status !== 'settled' && (
+                  {o.order_status === 'delivered' && o.settlement_status !== 'settled' && o.payout_blocker && (
+                    <span className="text-bm-text-muted">{o.payout_blocker}</span>
+                  )}
+                  {!o.payout_blocker && (
                     <button
                       type="button"
-                      onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/payout`, body: { note: 'Quyết toán đơn hợp lệ' } })}
+                      disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/orders/${o.id}/payout`, body: { note: 'Quyết toán đơn hợp lệ' } })}
                       className="px-3 py-1.5 rounded-lg font-semibold border border-bm-primary text-bm-primary hover:bg-bm-bg-soft cursor-pointer"
                     >
                       Quyết toán (Payout)
@@ -284,8 +292,8 @@ export function AdminPortalPage() {
                 </div>
               </div>
             );
-          })}
-        </div>
+          }}
+        </PortalOrders>
       )}
 
       {tab === 'returns' && (
@@ -312,21 +320,21 @@ export function AdminPortalPage() {
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => runAction.mutate({ url: `/api/v1/admin/returns/${r.id}/resolve`, body: { action: 'approve_refund', item_condition: 'good', inspection_note: 'Hàng còn nguyên vẹn, nhập lại tồn và hoàn tiền' } })}
+                      disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/returns/${r.id}/resolve`, body: { action: 'approve_refund', item_condition: 'good', inspection_note: 'Hàng còn nguyên vẹn, nhập lại tồn và hoàn tiền' } })}
                       className="px-3 py-1.5 rounded-lg font-semibold bg-emerald-600 text-white cursor-pointer"
                     >
                       Ghi nhận đã hoàn tiền & Nhập tồn (Hàng tốt)
                     </button>
                     <button
                       type="button"
-                      onClick={() => runAction.mutate({ url: `/api/v1/admin/returns/${r.id}/resolve`, body: { action: 'approve_refund', item_condition: 'damaged', inspection_note: 'Hàng lỗi không tái bán, hoàn tiền không nhập tồn' } })}
+                      disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/returns/${r.id}/resolve`, body: { action: 'approve_refund', item_condition: 'damaged', inspection_note: 'Hàng lỗi không tái bán, hoàn tiền không nhập tồn' } })}
                       className="px-3 py-1.5 rounded-lg font-semibold bg-amber-600 text-white cursor-pointer"
                     >
                       Ghi nhận đã hoàn tiền (Hàng hư, không nhập tồn)
                     </button>
                     <button
                       type="button"
-                      onClick={() => runAction.mutate({ url: `/api/v1/admin/returns/${r.id}/resolve`, body: { action: 'reject', inspection_note: 'Không đủ điều kiện trả hàng' } })}
+                      disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/returns/${r.id}/resolve`, body: { action: 'reject', inspection_note: 'Không đủ điều kiện trả hàng' } })}
                       className="px-3 py-1.5 rounded-lg font-semibold border border-rose-200 text-bm-sale cursor-pointer"
                     >
                       Từ chối
@@ -380,7 +388,7 @@ export function AdminPortalPage() {
               {t.status !== 'resolved' && (
                 <button
                   type="button"
-                  onClick={() => runAction.mutate({ url: `/api/v1/admin/tickets/${t.id}/resolve`, body: { status: 'resolved', admin_reply: 'Băng Market đã tiếp nhận và xử lý xong yêu cầu của bạn.' } })}
+                  disabled={runAction.isPending} onClick={() => runAction.mutate({ url: `/api/v1/admin/tickets/${t.id}/resolve`, body: { status: 'resolved', admin_reply: 'Băng Market đã tiếp nhận và xử lý xong yêu cầu của bạn.' } })}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-semibold bm-btn-primary cursor-pointer"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" /> Đánh dấu đã xử lý

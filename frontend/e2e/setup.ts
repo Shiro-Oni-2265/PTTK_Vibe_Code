@@ -5,7 +5,7 @@ import type { FullConfig } from '@playwright/test';
 
 export default async function setup(config: FullConfig) {
   const origin = new URL(config.projects[0].use.baseURL!);
-  const python = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
+  const python = process.env.E2E_PYTHON || (process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python');
   const api = spawn(python, ['-m', 'scripts.e2e_server'], {
     cwd: '../backend',
     env: { ...process.env, FRONTEND_ORIGIN: origin.origin, E2E_API_PORT: '18037' },

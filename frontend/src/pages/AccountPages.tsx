@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MapPin, Plus, Trash2, User as UserIcon } from 'lucide-react';
+import { MapPin, Pencil, Plus, Trash2, User as UserIcon } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import type { Address } from '@/types/api';
-import { LoadingState } from '@/components/StateViews';
+import { ErrorState, LoadingState } from '@/components/StateViews';
 
 export function ProfilePage() {
   const { user, refreshUser } = useAuth();
@@ -85,6 +85,7 @@ export function ProfilePage() {
 export function AddressesPage() {
   const qc = useQueryClient();
   const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<number | null>(null);
   const [form, setForm] = useState({
     recipient_name: '',
     phone: '',
@@ -96,27 +97,49 @@ export function AddressesPage() {
   });
   const [err, setErr] = useState<string | null>(null);
 
-  const { data: addresses = [], isLoading } = useQuery({
+  const { data: addresses = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['addresses'],
     queryFn: () => apiRequest<Address[]>('/api/v1/addresses'),
   });
 
-  const createMut = useMutation({
-    mutationFn: () => apiRequest('/api/v1/addresses', { method: 'POST', body: JSON.stringify(form) }),
+  function openForm(address?: Address) {
+    setEditing(address?.id ?? null);
+    setErr(null);
+    setForm({
+      recipient_name: address?.recipient_name ?? '',
+      phone: address?.phone ?? '',
+      province: address?.province ?? 'TP. Hồ Chí Minh',
+      district: address?.district ?? '',
+      ward: address?.ward ?? '',
+      street_address: address?.street_address ?? '',
+      is_default: address?.is_default ?? !addresses.length,
+    });
+    setFormOpen(true);
+    window.scrollTo({ top: 0 });
+  }
+
+  const saveMut = useMutation({
+    mutationFn: () => apiRequest(editing ? '/api/v1/addresses/' + editing : '/api/v1/addresses',
+      { method: editing ? 'PUT' : 'POST', body: JSON.stringify(form) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['addresses'] });
       setFormOpen(false);
-      setForm({ recipient_name: '', phone: '', province: 'TP. Hồ Chí Minh', district: '', ward: '', street_address: '', is_default: false });
+      setEditing(null);
       setErr(null);
     },
-    onError: (e) => setErr(e instanceof ApiError ? e.message : 'Không thể thêm địa chỉ.'),
+    onError: (e) => setErr(e instanceof ApiError ? e.message : 'Không thể lưu địa chỉ.'),
   });
 
   const delMut = useMutation({
     mutationFn: (id: number) => apiRequest(`/api/v1/addresses/${id}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['addresses'] }),
+    onSuccess: () => {
+      setErr(null);
+      return qc.invalidateQueries({ queryKey: ['addresses'] });
+    },
+    onError: (e) => setErr(e instanceof ApiError ? e.message : 'Không thể xóa địa chỉ.'),
   });
 
+  if (isError) return <ErrorState onRetry={() => refetch()} />;
   if (isLoading) return <div className="bm-container px-4 py-6"><LoadingState /></div>;
 
   return (
@@ -128,7 +151,7 @@ export function AddressesPage() {
         </h1>
         <button
           type="button"
-          onClick={() => setFormOpen((o) => !o)}
+          disabled={formOpen || delMut.isPending} onClick={() => openForm()}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bm-btn-primary cursor-pointer"
         >
           <Plus className="h-4 w-4" />
@@ -140,35 +163,38 @@ export function AddressesPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            createMut.mutate();
+            if (!saveMut.isPending) saveMut.mutate();
           }}
           className="bm-card p-5 space-y-3"
         >
+          <h2 className="font-semibold">{editing ? 'Sửa địa chỉ' : 'Thêm địa chỉ mới'}</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <input required placeholder="Tên người nhận" value={form.recipient_name} onChange={(e) => setForm({ ...form, recipient_name: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
-            <input required placeholder="Số điện thoại" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
-            <input required placeholder="Tỉnh / Thành phố" value={form.province} onChange={(e) => setForm({ ...form, province: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
-            <input required placeholder="Quận / Huyện" value={form.district} onChange={(e) => setForm({ ...form, district: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
-            <input required placeholder="Phường / Xã" value={form.ward} onChange={(e) => setForm({ ...form, ward: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
-            <input required placeholder="Số nhà, tên đường" value={form.street_address} onChange={(e) => setForm({ ...form, street_address: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
+            <input required aria-label="Tên người nhận" placeholder="Tên người nhận" value={form.recipient_name} onChange={(e) => setForm({ ...form, recipient_name: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
+            <input required aria-label="Số điện thoại" placeholder="Số điện thoại" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
+            <input required aria-label="Tỉnh / Thành phố" placeholder="Tỉnh / Thành phố" value={form.province} onChange={(e) => setForm({ ...form, province: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
+            <input required aria-label="Quận / Huyện" placeholder="Quận / Huyện" value={form.district} onChange={(e) => setForm({ ...form, district: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
+            <input required aria-label="Phường / Xã" placeholder="Phường / Xã" value={form.ward} onChange={(e) => setForm({ ...form, ward: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
+            <input required aria-label="Số nhà, tên đường" placeholder="Số nhà, tên đường" value={form.street_address} onChange={(e) => setForm({ ...form, street_address: e.target.value })} className="rounded-lg border border-bm-border px-3 py-2 text-sm" />
           </div>
           <label className="flex items-center gap-2 text-xs">
-            <input type="checkbox" checked={form.is_default} onChange={(e) => setForm({ ...form, is_default: e.target.checked })} />
+            <input type="checkbox" disabled={!addresses.length || addresses.some(a => a.id === editing && a.is_default)} checked={form.is_default} onChange={(e) => setForm({ ...form, is_default: e.target.checked })} />
             Đặt làm địa chỉ mặc định
           </label>
-          {err && <p className="text-xs text-bm-sale">{err}</p>}
+
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-2 rounded-lg text-xs border border-bm-border cursor-pointer">Hủy</button>
-            <button type="submit" disabled={createMut.isPending} className="px-4 py-2 rounded-lg text-xs font-semibold bm-btn-primary cursor-pointer">Lưu địa chỉ</button>
+            <button type="button" disabled={saveMut.isPending} onClick={() => setFormOpen(false)} className="px-4 py-2 rounded-lg text-xs border border-bm-border cursor-pointer">Hủy</button>
+            <button type="submit" disabled={saveMut.isPending} className="px-4 py-2 rounded-lg text-xs font-semibold bm-btn-primary cursor-pointer">Lưu địa chỉ</button>
           </div>
         </form>
       )}
 
+      {err && <p role="alert" className="text-sm text-bm-sale">{err}</p>}
+      {!formOpen && !addresses.length && <p className="text-sm">Thêm địa chỉ nhận hàng để tiếp tục thanh toán.</p>}
       <div className="space-y-3">
         {addresses.map((a) => (
-          <div key={a.id} className="bm-card p-4 flex items-start justify-between gap-3">
-            <div className="text-sm">
-              <div className="flex items-center gap-2">
+          <div key={a.id} className="bm-card p-4 flex flex-wrap items-start justify-between gap-3">
+            <div className="text-sm break-words min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="font-bold text-bm-text">{a.recipient_name}</span>
                 <span className="text-bm-text-muted">| {a.phone}</span>
                 {a.is_default && (
@@ -179,14 +205,21 @@ export function AddressesPage() {
                 {a.street_address}, {a.ward}, {a.district}, {a.province}
               </p>
             </div>
+            <div className="flex gap-1">
+            <button type="button" aria-label="Sửa địa chỉ" disabled={formOpen || delMut.isPending}
+              onClick={() => openForm(a)} className="p-2 text-bm-primary rounded-lg hover:bg-bm-bg-soft">
+              <Pencil className="h-4 w-4" />
+            </button>
             <button
               type="button"
-              onClick={() => delMut.mutate(a.id)}
+              disabled={formOpen || delMut.isPending}
+              onClick={() => { if (window.confirm('Xóa địa chỉ ' + a.street_address + '?')) delMut.mutate(a.id); }}
               aria-label="Xóa địa chỉ"
               className="p-2 rounded-lg text-bm-text-muted hover:text-bm-sale hover:bg-rose-50 cursor-pointer"
             >
               <Trash2 className="h-4 w-4" />
             </button>
+            </div>
           </div>
         ))}
       </div>

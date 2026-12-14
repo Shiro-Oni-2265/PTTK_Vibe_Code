@@ -1,4 +1,4 @@
-from sqlalchemy import func, select, asc, desc
+from sqlalchemy import case, func, select, asc, desc
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.catalog import (
@@ -97,15 +97,20 @@ class CatalogRepository:
         page_size: int = 20,
         product_ids_ordered: list[int] | None = None,
     ) -> tuple[list[Product], int]:
-        # Subquery for min active variant price and total stock
+        # Price and availability must apply to the same purchasable variant.
+        conditions = [ProductVariant.is_active.is_(True)]
+        if min_price is not None:
+            conditions.append(ProductVariant.price >= min_price)
+        if max_price is not None:
+            conditions.append(ProductVariant.price <= max_price)
+        if in_stock_only:
+            conditions.append(ProductVariant.stock_available > 0)
         var_subq = (
             select(
                 ProductVariant.product_id.label("pid"),
                 func.min(ProductVariant.price).label("min_price"),
-                func.max(ProductVariant.price).label("max_price"),
-                func.sum(ProductVariant.stock_available).label("total_stock"),
             )
-            .where(ProductVariant.is_active == True)
+            .where(*conditions)
             .group_by(ProductVariant.product_id)
             .subquery()
         )
@@ -125,6 +130,7 @@ class CatalogRepository:
                 Product.status == "approved",
                 Product.is_archived == False,
                 Shop.status == "approved",
+                Category.is_active.is_(True),
             )
         )
 
@@ -145,27 +151,17 @@ class CatalogRepository:
             stmt = stmt.where(Category.slug == category_slug)
         if shop_slug:
             stmt = stmt.where(Shop.slug == shop_slug)
-        if min_price is not None:
-            stmt = stmt.where(var_subq.c.max_price >= min_price)
-        if max_price is not None:
-            stmt = stmt.where(var_subq.c.min_price <= max_price)
         if featured is not None:
             stmt = stmt.where(Product.is_featured == featured)
-        if in_stock_only:
-            stmt = stmt.where(var_subq.c.total_stock > 0)
 
-        count_stmt = select(func.count()).select_from(stmt.subquery())
-        total = int(self.db.scalar(count_stmt) or 0)
+        total = int(self.db.scalar(
+            select(func.count()).select_from(stmt.with_only_columns(Product.id).subquery())
+        ) or 0)
 
         if product_ids_ordered is not None and sort == "relevant":
-            # Fetch matching and sort in Python according to RRF order
-            rows = list(self.db.scalars(stmt).all())
-            order_map = {pid: idx for idx, pid in enumerate(product_ids_ordered)}
-            rows.sort(key=lambda p: order_map.get(p.id, 999999))
-            start = (page - 1) * page_size
-            return rows[start : start + page_size], total
-
-        if sort == "newest":
+            positions = {pid: rank for rank, pid in enumerate(product_ids_ordered)}
+            stmt = stmt.order_by(case(positions, value=Product.id))
+        elif sort == "newest":
             stmt = stmt.order_by(desc(Product.created_at), desc(Product.id))
         elif sort == "price_asc":
             stmt = stmt.order_by(asc(var_subq.c.min_price), desc(Product.id))

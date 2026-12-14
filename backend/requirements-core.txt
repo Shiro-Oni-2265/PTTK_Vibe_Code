@@ -1,0 +1,13 @@
+# API, migrations, catalog search and the optional Gemini client.
+alembic==1.15.2
+argon2-cffi==23.1.0
+fastapi==0.115.12
+httpx==0.28.1
+numpy==2.2.4
+pillow==11.2.1
+pydantic==2.11.3
+pydantic-settings==2.8.1
+python-multipart==0.0.20
+rank-bm25==0.2.2
+SQLAlchemy==2.0.40
+uvicorn==0.34.0

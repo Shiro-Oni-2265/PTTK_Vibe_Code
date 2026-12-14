@@ -4,16 +4,16 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Minus, Plus, ShoppingCart, Store, Trash2 } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api';
-import { formatVND } from '@/lib/format';
+import { formatVND, ORDER_STATUS_LABELS, PAYMENT_STATUS_LABELS } from '@/lib/format';
 import type { Address, Cart, Order } from '@/types/api';
-import { EmptyState, LoadingState } from '@/components/StateViews';
+import { EmptyState, ErrorState, LoadingState } from '@/components/StateViews';
 
 export function CartPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [err, setErr] = useState<string | null>(null);
 
-  const { data: cart, isLoading } = useQuery({
+  const { data: cart, isLoading, isError, refetch } = useQuery({
     queryKey: ['cart'],
     queryFn: () => apiRequest<Cart>('/api/v1/cart'),
   });
@@ -30,14 +30,24 @@ export function CartPage() {
 
   const confirmPriceMut = useMutation({
     mutationFn: () => apiRequest<Cart>('/api/v1/cart/confirm-prices', { method: 'POST' }),
-    onSuccess: (next) => qc.setQueryData(['cart'], next),
+    onSuccess: (next) => {
+      qc.setQueryData(['cart'], next);
+      setErr(null);
+    },
+    onError: e => setErr(e instanceof ApiError ? e.message : 'Không thể cập nhật giỏ hàng.'),
   });
 
   const removeMut = useMutation({
     mutationFn: (id: number) => apiRequest<Cart>(`/api/v1/cart/items/${id}`, { method: 'DELETE' }),
-    onSuccess: (next) => qc.setQueryData(['cart'], next),
+    onSuccess: (next) => {
+      qc.setQueryData(['cart'], next);
+      setErr(null);
+    },
+    onError: e => setErr(e instanceof ApiError ? e.message : 'Không thể cập nhật giỏ hàng.'),
   });
 
+  const busy = updateMut.isPending || removeMut.isPending || confirmPriceMut.isPending;
+  if (isError) return <ErrorState onRetry={() => refetch()} />;
   if (isLoading) return <div className="bm-container px-4 py-6"><LoadingState text="Đang tải giỏ hàng..." /></div>;
 
   if (!cart || cart.groups.length === 0) {
@@ -67,7 +77,7 @@ export function CartPage() {
           </span>
           <button
             type="button"
-            onClick={() => confirmPriceMut.mutate()}
+            disabled={busy} onClick={() => confirmPriceMut.mutate()}
             className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold cursor-pointer"
           >
             Xác nhận giá hiện tại
@@ -94,7 +104,7 @@ export function CartPage() {
                     <input
                       type="checkbox"
                       aria-label={`Chọn ${it.product_name}`}
-                      checked={it.selected}
+                      checked={it.selected} disabled={busy}
                       onChange={(e) => updateMut.mutate({ id: it.id, body: { selected: e.target.checked } })}
                       className="mt-2 h-4 w-4 rounded border-bm-border"
                     />
@@ -123,7 +133,7 @@ export function CartPage() {
                         <div className="inline-flex items-center border border-bm-border rounded-lg">
                           <button
                             type="button"
-                            aria-label="Giảm số lượng" disabled={it.quantity <= 1}
+                            aria-label="Giảm số lượng" disabled={busy || it.quantity <= 1}
                             onClick={() => updateMut.mutate({ id: it.id, body: { quantity: it.quantity - 1 } })}
                             className="p-1.5 hover:bg-bm-bg disabled:opacity-40 cursor-pointer"
                           >
@@ -132,7 +142,7 @@ export function CartPage() {
                           <span className="px-3 text-xs font-semibold">{it.quantity}</span>
                           <button
                             type="button"
-                            aria-label="Tăng số lượng" disabled={it.quantity >= it.stock_available}
+                            aria-label="Tăng số lượng" disabled={busy || it.quantity >= Math.min(99, it.stock_available)}
                             onClick={() => updateMut.mutate({ id: it.id, body: { quantity: it.quantity + 1 } })}
                             className="p-1.5 hover:bg-bm-bg disabled:opacity-40 cursor-pointer"
                           >
@@ -141,7 +151,7 @@ export function CartPage() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => removeMut.mutate(it.id)}
+                          disabled={busy} onClick={() => removeMut.mutate(it.id)}
                           className="text-xs text-bm-text-muted hover:text-bm-sale inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" /> Xóa
@@ -173,7 +183,7 @@ export function CartPage() {
           </div>
           <button
             type="button"
-            disabled={cart.selected_count === 0 || cart.has_unavailable_selected}
+            disabled={busy || cart.selected_count === 0 || cart.has_unavailable_selected || cart.has_price_changes}
             onClick={() => navigate('/thanh-toan')}
             className="w-full py-3 rounded-xl text-sm font-semibold bm-btn-primary disabled:opacity-50 cursor-pointer"
           >
@@ -197,12 +207,12 @@ export function CheckoutPage() {
 
   const idempotencyKey = useMemo(() => `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, []);
 
-  const { data: cart, isLoading: loadingCart } = useQuery({
+  const { data: cart, isLoading: loadingCart, isError: cartError, refetch: reloadCart } = useQuery({
     queryKey: ['cart'],
     queryFn: () => apiRequest<Cart>('/api/v1/cart'),
   });
 
-  const { data: addresses = [], isLoading: loadingAddr } = useQuery({
+  const { data: addresses = [], isLoading: loadingAddr, isError: addressError, refetch: reloadAddresses } = useQuery({
     queryKey: ['addresses'],
     queryFn: () => apiRequest<Address[]>('/api/v1/addresses'),
   });
@@ -228,7 +238,9 @@ export function CheckoutPage() {
     onSuccess: (orders) => {
       qc.invalidateQueries({ queryKey: ['cart'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
-      navigate('/xac-nhan-don', { replace: true, state: { ids: orders.map(o => o.id) } });
+      const ids = orders.map(o => o.id);
+      qc.setQueryData(['orders', 'confirmation', ids], orders);
+      navigate('/xac-nhan-don', { replace: true, state: { ids } });
     },
     onError: (e) => {
       if (e instanceof ApiError) {
@@ -249,6 +261,7 @@ export function CheckoutPage() {
     },
   });
 
+  if (cartError || addressError) return <ErrorState onRetry={() => { reloadCart(); reloadAddresses(); }} />;
   if (loadingCart || loadingAddr) return <div className="bm-container px-4 py-6"><LoadingState /></div>;
 
   const selectedGroups = (cart?.groups || [])
@@ -429,7 +442,8 @@ export function OrderConfirmationPage() {
   const ids = (location.state as { ids?: number[] } | null)?.ids ?? [];
   const { data: orders = [], isLoading, isError } = useQuery({
     queryKey: ['orders', 'confirmation', ids],
-    queryFn: async () => (await apiRequest<Order[]>('/api/v1/orders')).filter(o => ids.includes(o.id)),
+    queryFn: () => Promise.all(ids.map(id => apiRequest<Order>('/api/v1/orders/' + id))),
+    staleTime: 30_000,
     enabled: ids.length > 0,
   });
   if (isLoading) return <LoadingState />;
@@ -439,15 +453,19 @@ export function OrderConfirmationPage() {
     </div>
   );
 
+  const failed = orders.some(o => o.payment_status === 'failed' || o.order_status === 'cancelled');
+  const pending = orders.some(o => o.payment_status === 'unknown');
+  const title = failed ? 'Đơn hàng đã hủy' : pending ? 'Đang chờ đối soát thanh toán' : 'Đặt hàng thành công!';
+  const StatusIcon = failed || pending ? AlertTriangle : CheckCircle2;
   return (
     <div className="bm-container px-4 py-10 max-w-2xl">
       <div className="bm-card p-6 sm:p-8 text-center space-y-4">
-        <div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
-          <CheckCircle2 className="h-8 w-8" />
-        </div>
-        <h1 className="text-2xl font-bold text-bm-text">Đặt hàng thành công!</h1>
+        <StatusIcon className={'mx-auto h-10 w-10 ' + (failed ? 'text-bm-sale' : pending ? 'text-amber-600' : 'text-emerald-600')} />
+        <h1 className="text-2xl font-bold text-bm-text">{title}</h1>
         <p className="text-sm text-bm-text-muted">
-          Cảm ơn bạn đã mua sắm tại Băng Market. Hệ thống đã ghi nhận {orders.length} đơn hàng theo từng gian hàng.
+          {failed ? 'Kiểm tra chi tiết đơn hàng trước khi đặt lại.' :
+            pending ? 'Vui lòng theo dõi đơn hàng và chờ xác nhận trước khi thanh toán lại.' :
+              `Cảm ơn bạn đã mua sắm tại Băng Market. Hệ thống đã ghi nhận ${orders.length} đơn hàng theo từng gian hàng.`}
         </p>
 
         {orders.length > 0 && (
@@ -463,7 +481,7 @@ export function OrderConfirmationPage() {
                   <span className="font-bold text-bm-text">{formatVND(o.total_amount)}</span>
                 </div>
                 <p className="text-xs text-bm-text-muted mt-0.5">
-                  Gian hàng: {o.shop_name} • Trạng thái: {o.order_status} • Thanh toán: {o.payment_status}
+                  Gian hàng: {o.shop_name} • {ORDER_STATUS_LABELS[o.order_status]?.label} • {PAYMENT_STATUS_LABELS[o.payment_status]?.label}
                 </p>
               </Link>
             ))}
