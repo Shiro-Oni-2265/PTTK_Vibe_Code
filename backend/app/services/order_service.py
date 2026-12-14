@@ -162,6 +162,20 @@ class OrderService:
         self.cat_repo = CatalogRepository(db)
         self.user_repo = UserRepository(db)
 
+    def _debit_reserved_stock(self, variant_id: int, quantity: int, *, restock: bool) -> None:
+        stmt = (
+            update(ProductVariant)
+            .where(ProductVariant.id == variant_id, ProductVariant.stock_reserved >= quantity)
+            .values(stock_reserved=ProductVariant.stock_reserved - quantity)
+        )
+        if restock:
+            stmt = stmt.values(stock_available=ProductVariant.stock_available + quantity)
+        if self.db.execute(stmt).rowcount != 1:
+            raise ConflictError(
+                "Số lượng hàng đã giữ không đủ. Vui lòng kiểm tra tồn kho.",
+                code="RESERVATION_MISMATCH",
+            )
+
     def _release_reserved_inventory_once(self, order: Order, actor_id: int | None, reason: str) -> None:
         if order.inventory_released_at is not None:
             return
@@ -186,14 +200,7 @@ class OrderService:
                 )
         else:
             for it in order.items:
-                self.db.execute(
-                    update(ProductVariant)
-                    .where(ProductVariant.id == it.variant_id)
-                    .values(
-                        stock_available=ProductVariant.stock_available + it.quantity,
-                        stock_reserved=ProductVariant.stock_reserved - it.quantity,
-                    )
-                )
+                self._debit_reserved_stock(it.variant_id, it.quantity, restock=True)
                 self.cat_repo.add_inventory_adjustment(
                     InventoryAdjustment(
                         variant_id=it.variant_id,
@@ -508,6 +515,19 @@ class OrderService:
             raise ForbiddenError("Bạn không có quyền xem đơn hàng này.")
         return build_order_out(o)
 
+    def refund_cancelled_order(self, order: Order, actor_id: int) -> None:
+        order.payment_status = "refunded"
+        order.payment_events.append(
+            PaymentEvent(
+                method=order.payment_method,
+                event_type="refund_completed",
+                amount=order.total_amount,
+                status="refunded",
+                note="Hoàn tiền mô phỏng do hủy đơn trước bàn giao",
+                actor_id=actor_id,
+            )
+        )
+
     def cancel_order(self, user: User, order_id: int, payload: CancelOrderRequest) -> OrderOut:
         o = self.repo.get_order_by_id(order_id)
         if not o or o.customer_id != user.id:
@@ -524,18 +544,7 @@ class OrderService:
         self._release_reserved_inventory_once(o, user.id, f"Khách hủy đơn {o.order_code}: {o.cancel_reason}")
 
         if o.payment_status == "paid":
-            o.payment_status = "refunded"
-            self.db.add(
-                PaymentEvent(
-                    order_id=o.id,
-                    method=o.payment_method,
-                    event_type="refund_completed",
-                    amount=o.total_amount,
-                    status="refunded",
-                    note="Hoàn tiền mô phỏng do hủy đơn trước bàn giao",
-                    actor_id=user.id,
-                )
-            )
+            self.refund_cancelled_order(o, user.id)
 
         self.repo.add_audit(
             actor_id=user.id,
@@ -663,14 +672,7 @@ class OrderService:
             # Consume reserved inventory exactly once
             if o.inventory_consumed_at is None:
                 for it in o.items:
-                    self.db.execute(
-                        update(ProductVariant)
-                        .where(
-                            ProductVariant.id == it.variant_id,
-                            ProductVariant.stock_reserved >= it.quantity,
-                        )
-                        .values(stock_reserved=ProductVariant.stock_reserved - it.quantity)
-                    )
+                    self._debit_reserved_stock(it.variant_id, it.quantity, restock=False)
                     self.cat_repo.add_inventory_adjustment(
                         InventoryAdjustment(
                             variant_id=it.variant_id,

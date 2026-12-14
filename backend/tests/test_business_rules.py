@@ -276,6 +276,83 @@ def test_multishop_rollback_and_idempotency_and_snapshot_and_cancel_once(test_en
     db.close()
 
 
+@pytest.mark.parametrize("outcome", ["paid", "failed"])
+@pytest.mark.parametrize("cancel_first", [True, False])
+def test_payment_reconciliation_preserves_cancellation(test_env, outcome, cancel_first):
+    app, TestingSession, ids = test_env
+    buyer = TestClient(app)
+    admin = TestClient(app)
+    buyer.headers["X-CSRF-Token"] = _login(buyer, "c1@test.vn", "Pass@1234")
+    admin.headers["X-CSRF-Token"] = _login(admin, "admin@test.vn", "Admin@123")
+    item = {"variant_id": ids["v1"], "quantity": 1}
+    assert buyer.post("/api/v1/cart/items", json=item).status_code == 200
+    checkout = buyer.post("/api/v1/checkout", json={
+        "address_id": ids["c1_addr"], "payment_method": "online",
+        "online_outcome": "unknown", "idempotency_key": "late-payment-test",
+    })
+    assert checkout.status_code == 201
+    order_id = checkout.json()[0]["id"]
+    if cancel_first:
+        cancel = buyer.post(f"/api/v1/orders/{order_id}/cancel", json={"reason": "Đổi ý"})
+        assert cancel.status_code == 200
+
+    url = f"/api/v1/admin/orders/{order_id}/reconcile-payment"
+    payload = {"outcome": outcome, "note": "Xác minh giao dịch"}
+    response = admin.post(url, json=payload)
+    assert response.status_code == 200
+    assert admin.post(url, json=payload).status_code == 409
+    order = buyer.get(f"/api/v1/orders/{order_id}").json()
+    if cancel_first:
+        assert order["cancel_reason"] == "Đổi ý"
+        assert order["shipment_events"] == cancel.json()["shipment_events"]
+    placed = not cancel_first and outcome == "paid"
+    refunded = cancel_first and outcome == "paid"
+    assert order["order_status"] == ("placed" if placed else "cancelled")
+    assert order["payment_status"] == ("refunded" if refunded else outcome)
+    events = [event["event_type"] for event in order["payment_events"]]
+    assert events.count(f"reconcile_{outcome}") == 1
+    assert events.count("refund_completed") == int(refunded)
+    assert response.json()["payment_events"] == order["payment_events"]
+    with TestingSession() as db:
+        variant = db.get(ProductVariant, ids["v1"])
+        assert (variant.stock_available, variant.stock_reserved) == ((0, 1) if placed else (1, 0))
+
+
+@pytest.mark.parametrize("action", ["handover", "cancel"])
+def test_missing_reservation_blocks_order_transition(test_env, action):
+    app, TestingSession, ids = test_env
+    buyer = TestClient(app)
+    seller = TestClient(app)
+    buyer.headers["X-CSRF-Token"] = _login(buyer, "c1@test.vn", "Pass@1234")
+    seller.headers["X-CSRF-Token"] = _login(seller, "s1@test.vn", "Pass@1234")
+    item = {"variant_id": ids["v1"], "quantity": 1}
+    assert buyer.post("/api/v1/cart/items", json=item).status_code == 200
+    checkout = buyer.post("/api/v1/checkout", json={
+        "address_id": ids["c1_addr"], "payment_method": "cod", "idempotency_key": "handover-test",
+    })
+    assert checkout.status_code == 201
+    order_id = checkout.json()[0]["id"]
+    url = f"/api/v1/seller/orders/{order_id}"
+    for step in ("confirm", "pack"):
+        assert seller.post(f"{url}/{step}").status_code == 200
+    with TestingSession() as db:
+        db.get(ProductVariant, ids["v1"]).stock_reserved = 0
+        db.commit()
+
+    if action == "handover":
+        result = seller.post(f"{url}/handover")
+    else:
+        result = buyer.post(f"/api/v1/orders/{order_id}/cancel", json={"reason": "Đổi ý"})
+    assert result.status_code == 409
+    assert result.json()["code"] == "RESERVATION_MISMATCH"
+    with TestingSession() as db:
+        order = db.get(Order, order_id)
+        assert order.order_status == "packing"
+        assert order.inventory_consumed_at is None
+        assert order.inventory_released_at is None
+        assert db.get(ProductVariant, ids["v1"]).stock_available == 0
+
+
 def test_payout_gating_and_return_restock_once_and_upload_validation(test_env):
     app, TestingSession, ids = test_env
     c1 = TestClient(app)

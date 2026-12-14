@@ -91,21 +91,28 @@ class AdminService:
         if o.payment_status != "unknown":
             raise ConflictError("Chỉ đối soát đơn có trạng thái thanh toán Unknown.", code="INVALID_PAYMENT_STATE")
 
-        if payload.outcome == "paid":
-            o.payment_status = "paid"
+        if o.order_status not in ("pending_payment", "cancelled"):
+            raise ConflictError("Đơn hàng không thể đối soát ở trạng thái này.", code="INVALID_ORDER_STATE")
+
+        o.payment_status = payload.outcome
+        self.db.add(
+            PaymentEvent(
+                order_id=o.id,
+                method="online",
+                event_type=f"reconcile_{payload.outcome}",
+                amount=o.total_amount,
+                status=payload.outcome,
+                note=f"Admin đối soát: {payload.note}",
+                actor_id=admin.id,
+            )
+        )
+        if o.order_status == "cancelled":
+            # Stock was already released when the customer cancelled.
+            if payload.outcome == "paid":
+                self.order_service.refund_cancelled_order(o, admin.id)
+        elif payload.outcome == "paid":
             o.order_status = "placed"
             o.shipment_status = "ready_to_ship"
-            self.db.add(
-                PaymentEvent(
-                    order_id=o.id,
-                    method="online",
-                    event_type="reconcile_paid",
-                    amount=o.total_amount,
-                    status="paid",
-                    note=f"Admin đối soát: {payload.note}",
-                    actor_id=admin.id,
-                )
-            )
             self.db.add(
                 ShipmentEvent(
                     order_id=o.id,
@@ -115,24 +122,12 @@ class AdminService:
                 )
             )
         else:
-            o.payment_status = "failed"
             o.order_status = "cancelled"
             o.cancelled_at = utc_now()
             o.cancel_reason = f"Đối soát thanh toán thất bại: {payload.note}"
             o.cancelled_by = admin.id
             self.order_service._release_reserved_inventory_once(
                 o, admin.id, f"Đối soát thanh toán thất bại đơn {o.order_code}"
-            )
-            self.db.add(
-                PaymentEvent(
-                    order_id=o.id,
-                    method="online",
-                    event_type="reconcile_failed",
-                    amount=o.total_amount,
-                    status="failed",
-                    note=f"Admin đối soát: {payload.note}",
-                    actor_id=admin.id,
-                )
             )
 
         self.repo.add_audit(
@@ -144,7 +139,8 @@ class AdminService:
             detail_json=json.dumps({"note": payload.note}, ensure_ascii=False),
         )
         self.db.commit()
-        return build_order_out(self.repo.get_order_by_id(o.id))
+        self.db.expire(o, ["payment_events", "shipment_events"])
+        return build_order_out(o)
 
     def simulate_shipment(self, admin: User, order_id: int, payload: AdminShipmentSimulateRequest):
         o = self.repo.get_order_by_id(order_id)
