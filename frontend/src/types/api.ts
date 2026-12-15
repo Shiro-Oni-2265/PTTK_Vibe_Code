@@ -204,6 +204,8 @@ export interface ShipmentEvent {
 }
 
 export interface ReturnRequest {
+  instructions: string | null;
+  tracking: string | null;
   id: number;
   order_id: number;
   order_code?: string | null;
@@ -223,6 +225,9 @@ export interface ReturnRequest {
 }
 
 export interface Order {
+  payout_eligible: boolean;
+  payout_available_at: string | null;
+  payout_block_reason: string | null;
   id: number;
   order_code: string;
   checkout_group_id: string;

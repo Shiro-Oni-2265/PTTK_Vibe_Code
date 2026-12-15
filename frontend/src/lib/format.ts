@@ -6,7 +6,7 @@ export function formatVND(amount: number | null | undefined): string {
 export function formatVnDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   try {
-    const d = new Date(iso);
+    const d = new Date(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(iso) ? iso + 'Z' : iso);
     return new Intl.DateTimeFormat('vi-VN', {
       timeZone: 'Asia/Ho_Chi_Minh',
       day: '2-digit',
@@ -21,7 +21,7 @@ export function formatVnDateTime(iso: string | null | undefined): string {
 }
 
 export const ORDER_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
-  pending_payment: { label: 'Chờ đối soát TT', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+  pending_payment: { label: 'Chờ đối soát thanh toán', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   placed: { label: 'Đã đặt hàng', cls: 'bg-[#E7F4FC] text-[#087CBF] border-[#BFDFF2]' },
   confirmed: { label: 'Shop đã xác nhận', cls: 'bg-sky-50 text-sky-800 border-sky-200' },
   packing: { label: 'Đang đóng gói', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
@@ -42,6 +42,7 @@ export const PAYMENT_STATUS_LABELS: Record<string, { label: string; cls: string 
 };
 
 export const SHIPMENT_STATUS_LABELS: Record<string, string> = {
+  cancelled: 'Đã hủy',
   not_created: 'Chưa tạo vận đơn',
   ready_to_ship: 'Chờ lấy hàng',
   in_transit: 'Đang giao hàng',

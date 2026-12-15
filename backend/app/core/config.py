@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:5173"
 
     # AI settings
+    local_ai_enabled: bool = True
     hf_home: str = str(ROOT_DIR / ".cache" / "huggingface")
     llama_server_url: str = "http://127.0.0.1:8081"
     llama_model_name: str = "Qwen3VL-4B-Instruct-Q4_K_M.gguf"

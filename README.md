@@ -1,5 +1,7 @@
 # Băng Market — Sàn thương mại điện tử tìm kiếm AI cục bộ
 
+[Kiến trúc ba tầng và sơ đồ UML](ARCHITECTURE.md) · [Danh mục lớp theo mã nguồn](CLASS_INDEX.md)
+
 Sàn thương mại điện tử đa gian hàng (React + TypeScript + FastAPI + SQLAlchemy 2 + SQLite) tích hợp tìm kiếm AI tiếng Việt bằng văn bản, giọng nói và hình ảnh chạy hoàn toàn cục bộ trên RTX 4050 Laptop 6GB VRAM.
 
 **Triển khai thực tế** · Xem [hướng dẫn production](deploy/README.md). Các bước tạo tài khoản mẫu bên dưới chỉ dành cho phát triển.
@@ -72,6 +74,23 @@ Mở trình duyệt tại `http://127.0.0.1:5173`.
 | **Seller chờ duyệt** | `seller.pending@bangmarket.vn` | `Seller@123456` | Gian hàng *Góc Nhỏ Handmade* (Chờ Admin duyệt) |
 
 ## 5. Kiểm thử
+
+### Thử các luồng trên dữ liệu demo
+
+Mở `Demo.cmd` ở thư mục gốc, sau đó vào [Băng Market](http://127.0.0.1:5190). Nếu phiên cũ còn chạy, đóng phiên đó trước khi mở lại. Khi khởi động, chương trình tự áp dụng migration lên dữ liệu demo hiện có. Có thể dùng các hồ sơ trình duyệt riêng cho khách, shop và quản trị viên.
+
+| Kịch bản | Thao tác và kết quả mong đợi |
+|---|---|
+| Mua ngay | Dùng khách 1, giữ sẵn vài món trong giỏ. Mở tai nghe của Băng Tech Official, chọn phân loại và bấm Mua ngay. Chỉ món vừa chọn xuất hiện ở bước xác nhận. Kiểm tra lại giỏ sau khi đặt. |
+| Giao hàng COD | Ghi lại mã đơn vừa tạo. Người bán 1 tìm theo mã và kiểm tra SKU, số lượng, địa chỉ, tiền thu hộ. Xác nhận, đóng gói rồi bàn giao. Admin tìm đúng mã để xác nhận giao thành công và thu COD. |
+| Trả hàng | Trong 7 ngày sau khi giao, khách yêu cầu trả toàn bộ đơn. Shop gửi địa chỉ nhận, khách nhập mã vận đơn, shop xác nhận nhận kiện. Admin nhập kết quả kiểm hàng và hoàn tiền. Chỉ hàng còn tốt được cộng lại vào kho. |
+| Tiền đến muộn | Trong thanh toán mô phỏng, chọn Unknown. Khách hủy đơn rồi Admin xác nhận tiền đến muộn. Đơn vẫn hủy, thanh toán chuyển sang đã hoàn, kho chỉ được giải phóng một lần. |
+| Duyệt lại | Admin từ chối hồ sơ shop chờ duyệt kèm lý do. Shop sửa và gửi lại. Sau khi được duyệt, tạo sản phẩm có hai phân loại, kiểm tra quy trình từ chối, sửa và duyệt lại. |
+| Hỗ trợ | Từ chi tiết đơn, tạo phiếu. Admin phản hồi đang xử lý, sau đó nhập kết quả cuối và đóng phiếu. Khách xem kết quả và mở lại đơn liên quan. |
+
+Thanh toán trực tuyến và giao hàng trong demo là mô phỏng. Bản chạy production chỉ nhận COD. Nếu chạy backend trực tiếp, dùng `python -m alembic upgrade head` trong thư mục `backend` với môi trường và cơ sở dữ liệu tương ứng trước khi khởi động.
+
+### Kiểm thử tự động
 
 ```powershell
 # Backend pytest (RBAC, concurrency, rollback, idempotency, payout gating, upload)

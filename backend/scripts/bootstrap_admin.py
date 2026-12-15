@@ -4,12 +4,12 @@ from getpass import getpass
 from sqlalchemy import select, text
 
 from app.core.config import settings
-from app.core.database import SessionLocal
+from app.data.database import SessionLocal
 from app.core.security import hash_password
-from app.models.catalog import Category
-from app.models.user import User
-from app.models.commerce import AuditLog
-from app.schemas.auth import RegisterRequest
+from app.data.entities.catalog import Category
+from app.data.entities.user import User
+from app.data.entities.commerce import AuditLog
+from app.business.dto.auth import RegisterRequest
 from scripts.seed_data import CATEGORIES
 
 

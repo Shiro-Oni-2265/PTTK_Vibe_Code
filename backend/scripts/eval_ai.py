@@ -17,10 +17,10 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.ai.index_manager import hybrid_index  # noqa: E402
-from app.ai.llama_client import LlamaVLClient  # noqa: E402
-from app.core.database import SessionLocal  # noqa: E402
-from app.services.catalog_service import CatalogService  # noqa: E402
+from app.business.ai.index_manager import hybrid_index  # noqa: E402
+from app.business.ai.llama_client import LlamaVLClient  # noqa: E402
+from app.data.database import SessionLocal  # noqa: E402
+from app.business.services.catalog_service import CatalogService  # noqa: E402
 
 
 # 60 Vietnamese text queries: (query, expected_slugs_set, expected_max_price_or_None, expected_min_price_or_None, split)

@@ -8,16 +8,19 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.core.security import hash_password
 from app.core.time_utils import utc_now
-from app.models.catalog import Product, ProductImage, ProductVariant, Shop
-from app.models.commerce import (AuditLog, CartItem, Order, OrderItem, PaymentEvent, Review,
+from app.data.entities.catalog import Product, ProductImage, ProductVariant, Shop
+from app.data.entities.commerce import (AuditLog, CartItem, Order, OrderItem, PaymentEvent, Review,
                                  Settlement, ShipmentEvent, SupportTicket)
-from app.models.user import Address, User
-from app.schemas.commerce import (AdminReturnResolveRequest, AdminShipmentSimulateRequest,
+from app.data.entities.user import Address, User
+from app.business.dto.commerce import (ReturnProgressRequest, AdminReturnResolveRequest, AdminShipmentSimulateRequest,
                                   CancelOrderRequest, CartAddRequest, CheckoutRequest,
                                   CreateReturnRequest, SellerReturnResponseRequest)
-from app.services.admin_service import AdminService
-from app.services.cart_service import CartService
-from app.services.order_service import OrderService
+from app.business.services.return_service import ReturnService
+from app.business.services.checkout_service import CheckoutService
+from app.business.services.payment_service import PaymentService
+from app.business.services.admin_service import AdminService
+from app.business.services.cart_service import CartService
+from app.business.services.order_service import OrderService
 from scripts.seed_data import PRODUCTS
 
 # Each kit contains the default variants of two real catalog entries.
@@ -155,6 +158,9 @@ def history(db, admin, customers, products, now, rng):
 
 
 def active_orders(db, admin, buyer, other, base):
+    returns = ReturnService(db)
+    checkout = CheckoutService(db)
+    payments = PaymentService(db)
     orders, cart, staff = OrderService(db), CartService(db), AdminService(db)
     scenarios = [
         (11, "requested"), (3, "responded"), (18, "refunded"), (28, "rejected"),
@@ -168,7 +174,7 @@ def active_orders(db, admin, buyer, other, base):
         seller = db.get(User, p.shop.owner_id)
         variant = max(p.variants, key=lambda v: v.stock_available)
         cart.add_item(user, CartAddRequest(variant_id=variant.id, quantity=1))
-        order = orders.checkout(user, CheckoutRequest(address_id=user.addresses[0].id, payment_method="cod",
+        order = checkout.checkout(user, CheckoutRequest(address_id=user.addresses[0].id, payment_method="cod",
                                 idempotency_key=f"scenario-{index}", note="Gọi trước khi giao giúp mình."))[0]
         if state == "cancelled":
             orders.cancel_order(user, order.id, CancelOrderRequest(reason="Mình cần đổi kích cỡ."))
@@ -182,18 +188,23 @@ def active_orders(db, admin, buyer, other, base):
             outcome="delivery_failed" if state == "failed" else "delivered"))
         if state in ("failed", "uncollected"):
             continue
-        staff.collect_cod(admin, order.id)
+        payments.collect_cod(admin, order.id)
         if state == "delivered":
             continue
         reason = ["Bàn phím bị kẹt một phím khi gõ.", "Shop giao nhầm màu áo đã chọn.",
                   "Bình không đúng dung tích đã đặt.", "Hộp bên ngoài bị móp khi giao."][index]
-        rr = orders.create_return_request(user, order.id, CreateReturnRequest(reason=reason))
+        rr = returns.create_return_request(user, order.id, CreateReturnRequest(reason=reason))
         if state == "requested":
             continue
-        orders.seller_respond_return(seller, rr.id, SellerReturnResponseRequest(
+        returns.seller_respond_return(seller, rr.id, SellerReturnResponseRequest(
             response="Shop đã tiếp nhận và gửi thông tin kiểm tra cho bộ phận hỗ trợ."))
+        if state == "refunded":
+            returns.progress_return(seller, rr.id, ReturnProgressRequest(
+                action="authorize", note="Gửi bưu kiện về 28 Lê Lợi, Quận 1, TP. Hồ Chí Minh."))
+            returns.progress_return(user, rr.id, ReturnProgressRequest(action="ship", note="BM-TRA-001"))
+            returns.progress_return(seller, rr.id, ReturnProgressRequest(action="receive"))
         if state in ("refunded", "rejected"):
-            staff.resolve_return(admin, rr.id, AdminReturnResolveRequest(
+            returns.resolve_return(admin, rr.id, AdminReturnResolveRequest(
                 action="approve_refund" if state == "refunded" else "reject", item_condition="good",
                 inspection_note="Đã nhận lại hàng và hoàn tiền." if state == "refunded" else "Sản phẩm nguyên vẹn, khách đồng ý giữ lại."))
 

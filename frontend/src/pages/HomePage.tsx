@@ -1,3 +1,4 @@
+import { Component } from 'react';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -43,7 +44,7 @@ function Campaigns() {
   );
 }
 
-export function HomePage() {
+function useHomePage() {
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState(false);
   const catalog = useRef<HTMLElement>(null);
@@ -72,60 +73,82 @@ export function HomePage() {
     setPage(p => Math.min(lastPage, Math.max(1, p + delta)));
     catalog.current?.scrollIntoView();
   }
+  return {
+    viewProps: {
+      featured, deals, ordered, expanded, setExpanded, shops, catalog,
+      products, lastPage, page, turnPage,
+    },
+  };
+}
 
-  return (
-    <div className="bm-container storefront">
-      <Campaigns />
-      {(featured.isLoading || featured.isError || deals.length > 0) && (
-        <section className="collection" id="uu-dai">
-          <div className="section-title">
-            <h2>Ưu đãi nổi bật</h2>
-            {ordered.length > 4 && <button className={ordered.length === 5 ? 'only-small' : ''} aria-expanded={expanded} onClick={() => {
-              if (expanded) document.getElementById('uu-dai')?.scrollIntoView();
-              setExpanded(!expanded);
-            }}>{expanded ? 'Thu gọn' : 'Xem tất cả'} <ArrowRight size={17} /></button>}
-          </div>
-          {featured.isLoading ? <LoadingState /> : featured.isError ? <ErrorState onRetry={() => featured.refetch()} /> :
-            <div className={expanded ? 'shelf' : 'shelf preview'}>
-              {(expanded ? ordered : ordered.slice(0, 5)).map(p => <ProductCard key={p.id} product={p} />)}
-            </div>}
-        </section>
-      )}
-      <div className="assurances">
-        <Link to="/chinh-sach#thanh-toan"><Truck />Miễn phí vận chuyển</Link>
-        <Link to="/chinh-sach"><RotateCcw />Trả hàng trong 7 ngày</Link>
-        <Link to="/chinh-sach"><ShieldCheck />Gian hàng đã kiểm duyệt</Link>
-      </div>
-      {shops.length > 0 && <section className="collection">
-        <div className="section-title"><h2>Gian hàng nổi bật</h2></div>
-        <div className="shop-list">
-          {shops.map(s => (
-            <Link key={s.id} to={`/gian-hang/${s.slug}`}>
-              <img loading="lazy" src={s.logo_url || '/static/catalog/banners/hero-side-1.jpg'} alt="" />
-              <div className="min-w-0">
-                <h3 className="truncate">{s.name}</h3>
-                <p><MapPin size={13} />{s.city} · {s.product_count} sản phẩm</p>
-              </div>
-            </Link>
-          ))}
-        </div>
-      </section>}
-      <section className="collection" ref={catalog}>
-        <div className="section-title"><h2>Hàng mới về</h2>
-          <Link to="/tim-kiem?sort=newest">Xem tất cả <ArrowRight size={17} /></Link>
-        </div>
-        {products.isLoading ? <LoadingState /> : products.isError ? <ErrorState onRetry={() => products.refetch()} /> :
-          !products.data?.items.length ? <EmptyState title="Chưa có sản phẩm" /> : <>
-            <div className="shelf" aria-busy={products.isFetching}>
-              {products.data.items.map(p => <ProductCard key={p.id} product={p} />)}
+type HomePageProps = Extract<ReturnType<typeof useHomePage>, { viewProps: object }>["viewProps"];
+
+export class HomePage extends Component<HomePageProps> {
+  render() {
+    const {
+      featured, deals, ordered, expanded, setExpanded, shops, catalog, products,
+      lastPage, page, turnPage,
+    } = this.props;
+    return (
+      <div className="bm-container storefront">
+        <Campaigns />
+        {(featured.isLoading || featured.isError || deals.length > 0) && (
+          <section className="collection" id="uu-dai">
+            <div className="section-title">
+              <h2>Ưu đãi nổi bật</h2>
+              {ordered.length > 4 && <button className={ordered.length === 5 ? 'only-small' : ''} aria-expanded={expanded} onClick={() => {
+                if (expanded) document.getElementById('uu-dai')?.scrollIntoView();
+                setExpanded(!expanded);
+              }}>{expanded ? 'Thu gọn' : 'Xem tất cả'} <ArrowRight size={17} /></button>}
             </div>
-            {lastPage > 1 && <div className="paging">
-              <button disabled={page === 1 || products.isFetching} onClick={() => turnPage(-1)}>Trang trước</button>
-              <span>{page} / {lastPage}</span>
-              <button disabled={page >= lastPage || products.isFetching} onClick={() => turnPage(1)}>Trang sau</button>
-            </div>}
-          </>}
-      </section>
-    </div>
-  );
+            {featured.isLoading ? <LoadingState /> : featured.isError ? <ErrorState onRetry={() => featured.refetch()} /> :
+              <div className={expanded ? 'shelf' : 'shelf preview'}>
+                {(expanded ? ordered : ordered.slice(0, 5)).map(p => <ProductCard key={p.id} product={p} />)}
+              </div>}
+          </section>
+        )}
+        <div className="assurances">
+          <Link to="/chinh-sach#thanh-toan"><Truck />Miễn phí vận chuyển</Link>
+          <Link to="/chinh-sach"><RotateCcw />Trả hàng trong 7 ngày</Link>
+          <Link to="/chinh-sach"><ShieldCheck />Gian hàng đã kiểm duyệt</Link>
+        </div>
+        {shops.length > 0 && <section className="collection">
+          <div className="section-title"><h2>Gian hàng nổi bật</h2></div>
+          <div className="shop-list">
+            {shops.map(s => (
+              <Link key={s.id} to={`/gian-hang/${s.slug}`}>
+                <img loading="lazy" src={s.logo_url || '/static/catalog/banners/hero-side-1.jpg'} alt="" />
+                <div className="min-w-0">
+                  <h3 className="truncate">{s.name}</h3>
+                  <p><MapPin size={13} />{s.city} · {s.product_count} sản phẩm</p>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>}
+        <section className="collection" ref={catalog}>
+          <div className="section-title"><h2>Hàng mới về</h2>
+            <Link to="/tim-kiem?sort=newest">Xem tất cả <ArrowRight size={17} /></Link>
+          </div>
+          {products.isLoading ? <LoadingState /> : products.isError ? <ErrorState onRetry={() => products.refetch()} /> :
+            !products.data?.items.length ? <EmptyState title="Chưa có sản phẩm" /> : <>
+              <div className="shelf" aria-busy={products.isFetching}>
+                {products.data.items.map(p => <ProductCard key={p.id} product={p} />)}
+              </div>
+              {lastPage > 1 && <div className="paging">
+                <button disabled={page === 1 || products.isFetching} onClick={() => turnPage(-1)}>Trang trước</button>
+                <span>{page} / {lastPage}</span>
+                <button disabled={page >= lastPage || products.isFetching} onClick={() => turnPage(1)}>Trang sau</button>
+              </div>}
+            </>}
+        </section>
+      </div>
+    );
+  }
+}
+
+export function HomeRoute() {
+  const state = useHomePage();
+  if (!state || !("viewProps" in state)) return state;
+  return <HomePage {...state.viewProps} />;
 }

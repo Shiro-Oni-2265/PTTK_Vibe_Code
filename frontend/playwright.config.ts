@@ -5,6 +5,8 @@ export default defineConfig({
   testDir: './e2e',
   timeout: 60_000,
   expect: { timeout: 10_000 },
+  // Different specs share the same demo accounts, inventory and SQLite store.
+  workers: 1,
   fullyParallel: false,
   retries: 0,
   use: {

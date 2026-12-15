@@ -35,8 +35,8 @@ def main():
     from alembic import command
     from alembic.config import Config
     from sqlalchemy import text
-    from app.core.database import SessionLocal
-    from app.ai.index_manager import hybrid_index
+    from app.data.database import SessionLocal
+    from app.business.ai.index_manager import hybrid_index
     from scripts.demo_data import populate
     from scripts.seed import seed
     command.upgrade(Config("alembic.ini"), "head")

@@ -9,11 +9,11 @@ from sqlalchemy import select
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.core.database import Base, SessionLocal, engine  # noqa: E402
+from app.data.database import Base, SessionLocal, engine  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.core.time_utils import utc_now  # noqa: E402
-from app.models.catalog import Category, Product, ProductImage, ProductVariant, Shop  # noqa: E402
-from app.models.commerce import (  # noqa: E402
+from app.data.entities.catalog import Category, Product, ProductImage, ProductVariant, Shop  # noqa: E402
+from app.data.entities.commerce import (  # noqa: E402
     AuditLog,
     Order,
     OrderItem,
@@ -23,7 +23,7 @@ from app.models.commerce import (  # noqa: E402
     ShipmentEvent,
     SupportTicket,
 )
-from app.models.user import Address, User  # noqa: E402
+from app.data.entities.user import Address, User  # noqa: E402
 from scripts.seed_data import CATEGORIES, PRODUCTS, SHOPS  # noqa: E402
 
 

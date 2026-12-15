@@ -60,6 +60,7 @@ test.describe('Băng Market E2E Flows', () => {
   test('Form validation, COD checkout, Seller fulfilment, and Admin delivery/COD/payout', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
 
+    test.setTimeout(120_000);
     // Login validation error check
     await page.goto('/dang-nhap');
     await page.getByRole('button', { name: 'Đăng nhập' }).click();
@@ -77,17 +78,19 @@ test.describe('Băng Market E2E Flows', () => {
     // Add product from Băng Tech Official (seller1) to cart and checkout COD
     await page.goto('/san-pham/tai-nghe-bluetooth-chong-on-anc-icepod');
     await page.getByRole('button', { name: 'Mua ngay' }).first().click();
-    await expect(page).toHaveURL('/gio-hang');
-    await page.getByRole('button', { name: /Tiến hành đặt hàng/ }).click();
-    await expect(page).toHaveURL('/thanh-toan');
+    await expect(page).toHaveURL(/\/thanh-toan\?buy=/);
+    const codResponse = page.waitForResponse(r => r.url().endsWith('/api/v1/checkout') && r.status() === 201);
     await page.getByRole('button', { name: 'Đặt hàng ngay' }).click();
     await expect(page).toHaveURL('/xac-nhan-don');
     await expect(page.getByText('Đặt hàng thành công!')).toBeVisible();
 
+    const [cod] = await (await codResponse).json();
+    expect(cod.payment_method).toBe('cod');
+
     // Also test Simulated Online (Paid) checkout
     await page.goto('/san-pham/chuot-khong-day-cong-thai-hoc-silent');
     await page.getByRole('button', { name: 'Mua ngay' }).first().click();
-    await page.getByRole('button', { name: /Tiến hành đặt hàng/ }).click();
+    await expect(page).toHaveURL(/\/thanh-toan\?buy=/);
     await page.getByText('Thanh toán trực tuyến (Mô phỏng)').click();
     await page.getByRole('button', { name: 'Đặt hàng ngay' }).click();
     await expect(page).toHaveURL('/xac-nhan-don');
@@ -101,7 +104,11 @@ test.describe('Băng Market E2E Flows', () => {
     await expect(page).toHaveURL('/kenh-nguoi-ban');
 
     await page.getByRole('button', { name: 'Đơn hàng' }).click();
-    await page.getByRole('button', { name: 'Xác nhận đơn' }).first().click();
+    await page.getByLabel('Tìm đơn hàng').fill(cod.order_code);
+    const shopOrder = page.locator('article').filter({ hasText: cod.order_code });
+    await expect(shopOrder).toContainText(cod.items[0].sku_snapshot);
+    await expect(shopOrder).toContainText(cod.shipping_address.phone);
+    await shopOrder.getByRole('button', { name: 'Xác nhận đơn' }).click();
     await expect(page.getByText('Đã cập nhật trạng thái xử lý đơn hàng.')).toBeVisible();
     await page.getByRole('button', { name: 'Chuẩn bị / Đóng gói' }).first().click();
     const handover = page.waitForResponse(r => r.url().includes('/seller/orders/') && r.request().method() === 'POST');
@@ -118,13 +125,84 @@ test.describe('Băng Market E2E Flows', () => {
     await expect(page.getByText('GMV tổng (không hủy)')).toBeVisible();
 
     await page.getByRole('button', { name: 'Đơn & Mô phỏng' }).click();
+    await page.getByLabel('Tìm đơn hàng').fill(cod.order_code);
     const deliverBtn = page.getByRole('button', { name: 'Mô phỏng: Giao thành công' }).first();
     await deliverBtn.click();
     await expect(deliverBtn).toHaveCount(0);
+    const collect = page.getByRole('button', { name: 'Xác nhận thu COD' });
+    await collect.click();
+    await expect(collect).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Quyết toán (Payout)' })).toHaveCount(0);
+    await page.getByLabel('Tìm đơn hàng').fill('BM-20261125-PAY001');
     const payCard = page.locator('.bm-card', { hasText: 'BM-20261125-PAY001' });
     const payout = payCard.getByRole('button', { name: 'Quyết toán (Payout)' });
     await payout.click();
     await expect(payCard).toBeVisible();
     await expect(payout).toHaveCount(0);
+
+    // Continue with the same COD order through support and a physical return.
+    const signIn = async (role: string, destination: string) => {
+      await page.getByLabel('Đăng xuất').click();
+      await expect(page).toHaveURL('/');
+      await page.goto('/dang-nhap');
+      await page.getByRole('button', { name: role, exact: true }).click();
+      await page.getByRole('button', { name: 'Đăng nhập' }).click();
+      await expect(page).toHaveURL(destination);
+    };
+    const detail = '/don-hang/' + cod.id;
+    await signIn('Khách hàng', '/');
+    await page.goto(detail);
+    await page.getByRole('link', { name: 'Yêu cầu hỗ trợ đơn này' }).click();
+    await page.getByPlaceholder('Tiêu đề yêu cầu').fill('Đổi màu tai nghe');
+    await page.getByPlaceholder(/Mô tả chi tiết vấn đề/).fill('Mình nhận sai màu tai nghe đã chọn');
+    const ticket = page.waitForResponse(r => r.url().endsWith('/support/tickets') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Gửi phiếu hỗ trợ' }).click();
+    expect((await (await ticket).json()).order_id).toBe(cod.id);
+
+    await page.goto(detail);
+    await page.getByRole('button', { name: /Yêu cầu trả toàn bộ/ }).click();
+    await page.getByPlaceholder(/Mô tả chi tiết lý do trả hàng/).fill('Tai nghe giao sai màu');
+    await page.getByRole('button', { name: 'Gửi yêu cầu trả hàng' }).click();
+    await expect(page.getByText('Thông tin trả hàng / hoàn tiền')).toBeVisible();
+
+    await signIn('Người bán', '/kenh-nguoi-ban');
+    await page.getByRole('button', { name: 'Trả hàng', exact: true }).click();
+    const sellerReturn = page.locator('article').filter({ hasText: cod.order_code });
+    await sellerReturn.getByLabel('Địa chỉ nhận và hướng dẫn gửi trả').fill('Kho 12 Lê Lợi, Quận 1');
+    await sellerReturn.getByRole('button', { name: /Đồng ý nhận hàng/ }).click();
+    await expect(sellerReturn).toContainText('Kho 12 Lê Lợi');
+
+    await signIn('Khách hàng', '/');
+    await page.goto(detail);
+    await page.locator('input[name="tracking"]').fill('TEST-BM-42');
+    await page.getByRole('button', { name: 'Xác nhận đã gửi hàng' }).click();
+    await expect(page.getByText(/Vận đơn gửi trả/)).toContainText('TEST-BM-42');
+
+    await signIn('Người bán', '/kenh-nguoi-ban');
+    await page.getByRole('button', { name: 'Trả hàng', exact: true }).click();
+    page.once('dialog', dialog => dialog.accept());
+    const receive = sellerReturn.getByRole('button', { name: 'Xác nhận đã nhận hàng trả' });
+    await receive.click();
+    await expect(receive).toHaveCount(0);
+
+    await signIn('Quản trị', '/quan-tri');
+    await page.getByRole('button', { name: 'Trả hàng', exact: true }).click();
+    const inspection = page.locator('article').filter({ hasText: 'TEST-BM-42' });
+    await inspection.getByLabel(/Ghi chú kiểm hàng/).fill('Đã nhận đúng tai nghe, đủ phụ kiện');
+    await inspection.getByRole('button', { name: /Nhập tồn/ }).click();
+    await expect(inspection).toContainText('Đã nhập kho');
+
+    await page.getByRole('button', { name: 'Hỗ trợ', exact: true }).click();
+    const support = page.locator('article').filter({ hasText: 'Đổi màu tai nghe' });
+    await support.getByLabel(/Phản hồi cho khách/).fill('Đã kiểm tra và hoàn đủ tiền');
+    await support.getByRole('button', { name: 'Đánh dấu đã xử lý' }).click();
+    await expect(support).toContainText('Đã trả lời');
+    await signIn('Khách hàng', '/');
+    await page.goto('/ho-tro');
+    await expect(page.getByText(/Đã kiểm tra và hoàn đủ tiền/)).toBeVisible();
+    await page.goto(detail);
+    await expect(page.getByText(/Đã nhận đúng tai nghe/)).toBeVisible();
+    await page.getByRole('link', { name: 'Mua lại' }).click();
+    await expect(page).toHaveURL(/thanh-toan[?]buy=/);
   });
 });

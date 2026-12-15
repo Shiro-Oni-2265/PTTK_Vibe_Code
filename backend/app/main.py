@@ -4,45 +4,32 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from collections import OrderedDict, deque
 from time import monotonic
-from sqlalchemy import inspect, select, text
-from sqlalchemy.exc import SQLAlchemyError
-from app.core.database import SessionLocal
-from app.models.user import User
-from app.models.commerce import AuditLog
+from app.business.services.system_service import SystemService
+from app.data.database import SessionLocal
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.ai.index_manager import hybrid_index
+from app.business.ai.index_manager import hybrid_index
 from app.core.config import settings
 from app.core.exceptions import AppError
-from app.routers import admin, auth, cart_orders, catalog, search, seller
+from app.presentation.controllers import admin, auth, cart_orders, catalog, search, seller, system
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     with SessionLocal() as db:
-        initialized = inspect(db.get_bind()).has_table("audit_logs") and db.scalar(
-            select(AuditLog.id).filter_by(action="production_initialized").limit(1)
-        )
-        if initialized and not settings.production:
-            raise RuntimeError("Production database requires APP_ENV=production")
-        if settings.production and (
-            not initialized
-            or db.scalar(select(AuditLog.id).filter_by(action="seed_initialized").limit(1))
-            or not db.scalar(select(User.id).filter_by(role="admin", is_active=True).limit(1))
-        ):
-            raise RuntimeError("Use a clean database and run python -m scripts.bootstrap_admin")
+        SystemService(db).validate_environment(settings.production)
     if (
-        settings.ai_warmup_on_startup
-        and not settings.production
+        not settings.production
         and "PYTEST_CURRENT_TEST" not in os.environ
         and "pytest" not in sys.modules
     ):
         hybrid_index.load_from_disk()
-        hybrid_index.start_background_warmup()
+        if settings.local_ai_enabled and settings.ai_warmup_on_startup:
+            hybrid_index.start_background_warmup()
     yield
 
 
@@ -119,19 +106,7 @@ def create_app() -> FastAPI:
             },
         )
 
-    @app.get("/api/v1/health")
-    def health():
-        return {"status": "ok", "brand": "Băng Market"}
-
-    @app.get("/api/v1/ready")
-    def ready():
-        try:
-            with SessionLocal() as db:
-                db.execute(text("SELECT id FROM users LIMIT 1"))
-        except SQLAlchemyError:
-            return JSONResponse({"status": "unavailable"}, 503)
-        return {"status": "ok"}
-
+    app.include_router(system.router)
     app.include_router(auth.router)
     app.include_router(catalog.router)
     app.include_router(cart_orders.router)

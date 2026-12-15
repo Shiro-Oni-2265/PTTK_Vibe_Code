@@ -19,15 +19,21 @@ if __name__ == "__main__":
             UPLOAD_DIR=str(root / "uploads"),
             AI_INDEX_DIR=str(root / "index"),
             HF_HUB_OFFLINE="1",
+            # This fixture indexes only text. Avoid loading an unused embedding model
+            # in a background thread during browser tests.
+            AI_WARMUP_ON_STARTUP="false",
+            INTERPRET_PROVIDER="local",
+            GEMINI_API_KEY="",
+            LLAMA_SERVER_URL="http://127.0.0.1:1",
         )
         command.upgrade(Config("alembic.ini"), "head")
         from scripts.seed import seed
         seed()
-        from app.core.database import SessionLocal
-        from app.ai.index_manager import hybrid_index
+        from app.data.database import SessionLocal
+        from app.business.ai.index_manager import hybrid_index
         with SessionLocal() as db:
             hybrid_index.rebuild(db, compute_embeddings=False)
-        from app.core.database import engine
+        from app.data.database import engine
         server = uvicorn.Server(uvicorn.Config(
             "app.main:app", host="127.0.0.1", port=int(os.environ["E2E_API_PORT"]), access_log=False
         ))

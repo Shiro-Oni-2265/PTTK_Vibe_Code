@@ -15,18 +15,18 @@ from sqlalchemy.orm import sessionmaker
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
-from app.core.database import Base, get_db  # noqa: E402
+from app.data.database import Base, get_db  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.core.time_utils import utc_now  # noqa: E402
 from app.main import create_app  # noqa: E402
-from app.models.catalog import Category, Product, ProductImage, ProductVariant, Shop  # noqa: E402
-from app.models.commerce import Order  # noqa: E402
-from app.models.user import Address, User  # noqa: E402
+from app.data.entities.catalog import Category, Product, ProductImage, ProductVariant, Shop  # noqa: E402
+from app.data.entities.commerce import Order  # noqa: E402
+from app.data.entities.user import Address, User  # noqa: E402
 
 
 @pytest.fixture()
 def test_env(tmp_path, monkeypatch):
-    from app.ai.index_manager import hybrid_index
+    from app.business.ai.index_manager import hybrid_index
 
     from app.core.config import settings
     monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
@@ -344,6 +344,23 @@ def test_payout_gating_and_return_restock_once_and_upload_validation(test_env):
     assert s2.get(evidence).status_code == 200
     assert adm.get(evidence).status_code == 200
     rid = r_ret.json()["id"]
+    progress = f"/api/v1/returns/{rid}/progress"
+    assert adm.post(
+        f"/api/v1/admin/returns/{rid}/resolve",
+        json={"action": "approve_refund", "item_condition": "good", "inspection_note": "Too early"},
+        headers={"X-CSRF-Token": csrf_adm},
+    ).status_code == 409
+    assert c1.post(progress, json={"action": "authorize", "note": "invalid"},
+                   headers={"X-CSRF-Token": csrf_c1}).status_code == 403
+    for client, token, action, state in (
+        (s2, csrf_s2, "authorize", "authorized"),
+        (c1, csrf_c1, "ship", "shipped"),
+        (s2, csrf_s2, "receive", "received"),
+    ):
+        step = client.post(progress, json={"action": action, "note": "Tracking BM123"},
+                           headers={"X-CSRF-Token": token})
+        assert step.status_code == 200 and step.json()["status"] == state
+    assert step.json()["tracking"] == "Tracking BM123"
 
     assert adm.post(
         f"/api/v1/admin/returns/{rid}/resolve",
@@ -410,11 +427,12 @@ def test_production_rejects_client_payment_results(test_env, monkeypatch):
 
 def test_hybrid_stt_gemini_primary_and_whisper_fallback(test_env, monkeypatch):
     from app.core.config import settings
-    from app.ai import stt_service
+    from app.business.ai import stt_service
 
     app, _, _ = test_env
     client = TestClient(app)
 
+    monkeypatch.setattr(settings, "local_ai_enabled", True)
     monkeypatch.setattr(settings, "stt_provider", "auto")
     monkeypatch.setattr(settings, "gemini_api_key", "fake-gemini-key")
     monkeypatch.setattr(stt_service, "_probe_audio_metrics", lambda _p: (2.4, False))
@@ -459,7 +477,7 @@ def test_hybrid_stt_gemini_primary_and_whisper_fallback(test_env, monkeypatch):
 def test_fast_search_optimizations(test_env, monkeypatch):
     import numpy as np
     from app.core.config import settings
-    from app.ai import index_manager, llama_client
+    from app.business.ai import index_manager, llama_client
 
     app, _, _ = test_env
     client = TestClient(app)
@@ -523,3 +541,138 @@ def test_fast_search_optimizations(test_env, monkeypatch):
     v2 = index_manager._encode_query_cached(fake, "áo khoác đà lạt")
     assert calls["n"] == 1
     assert np.array_equal(v1, v2)
+
+def test_direct_checkout_rejection_and_late_payment(test_env):
+    app, sessions, ids = test_env
+
+    def client(name, password="Pass@1234"):
+        c = TestClient(app)
+        c.headers.update({"X-CSRF-Token": _login(c, name + "@test.vn", password)})
+        return c
+
+    customer, seller, admin = client("c1"), client("s2"), client("admin", "Admin@123")
+    original = customer.post("/api/v1/cart/items", json={"variant_id": ids["v1"], "quantity": 1}).json()
+
+    def stock():
+        with sessions() as db:
+            v = db.get(ProductVariant, ids["v2"])
+            return (v.stock_available, v.stock_reserved)
+
+    def checkout(key, outcome, direct=True):
+        body = dict(address_id=ids["c1_addr"], payment_method="online",
+                    online_outcome=outcome, idempotency_key=key)
+        if direct:
+            body["buy"] = f"{ids['v2']}:2"
+            preview = customer.get("/api/v1/checkout/preview", params={"buy": body["buy"]}).json()
+            body["expected_items"] = [preview["groups"][0]["items"][0]]
+        response = customer.post("/api/v1/checkout", json=body)
+        assert response.status_code == 201, response.text
+        assert len(response.json()) == 1
+        return response.json()[0]
+
+    assert checkout("failed-cart", "failed", False)["payment_status"] == "failed"
+    assert customer.get("/api/v1/cart").json() == original
+    order = checkout("pending-pay", "unknown")
+    assert stock() == (3, 2)
+    assert customer.get("/api/v1/cart").json() == original
+    oid = order["id"]
+    assert customer.post(f"/api/v1/orders/{oid}/cancel", json={"reason": "Đổi nhu cầu"}).is_success
+    assert stock() == (5, 0)
+    endpoint = f"/api/v1/admin/orders/{oid}/reconcile-payment"
+    payload = {"outcome": "paid", "note": "Tiền về muộn"}
+    late = admin.post(endpoint, json=payload).json()
+    assert (late["order_status"], late["payment_status"]) == ("cancelled", "refunded")
+    assert admin.post(endpoint, json=payload).status_code == 409
+    assert stock() == (5, 0)
+    paid = checkout("paid-purchase", "paid")
+    assert checkout("paid-purchase", "paid")["id"] == paid["id"]
+    assert stock() == (3, 2)
+    reject = f"/api/v1/seller/orders/{paid['id']}/reject"
+    result = seller.post(reject, json={"reason": "Hàng bị hỏng"}).json()
+    assert result["payment_status"] == "refunded" and result["order_status"] == "cancelled"
+    assert not result["payout_eligible"] and "Hàng bị hỏng" in result["cancel_reason"]
+    assert stock() == (5, 0)
+    assert seller.post(reject, json={"reason": "Không còn hàng"}).status_code == 409
+    assert customer.get("/api/v1/cart").json() == original
+    assert customer.get("/api/v1/checkout/preview?buy=1:1,1:2").status_code == 422
+
+
+def test_seller_moderation_resubmission_variants_and_visibility(test_env, monkeypatch):
+    app, _, _ = test_env
+    seller, admin = TestClient(app), TestClient(app)
+    seller.headers.update({"X-CSRF-Token": _login(seller, "s1@test.vn", "Pass@1234")})
+    admin.headers.update({"X-CSRF-Token": _login(admin, "admin@test.vn", "Admin@123")})
+    from app.business.ai.index_manager import hybrid_index
+    monkeypatch.setattr(hybrid_index, "rebuild", lambda *a, **kw: 0)
+    profile = seller.get("/api/v1/seller/shop").json()
+    shop_url = f"/api/v1/admin/shops/{profile['id']}/moderate"
+    rejected = {"action": "reject", "reason": "Thiếu mô tả"}
+    assert admin.post(shop_url, json=rejected).json()["status"] == "rejected"
+    profile["description"] = "Gian hàng địa phương"
+    assert seller.put("/api/v1/seller/shop", json=profile).json()["status"] == "pending"
+    assert admin.post(shop_url, json={"action": "approve"}).json()["status"] == "approved"
+
+    category = seller.get("/api/v1/categories").json()[0]
+    payload = {
+        "name": "Áo kẻ ngang", "category_id": category["id"], "image_urls": ["/static/test.jpg"],
+        "variants": [
+            {"sku": "KE-M", "name": "M", "price": 150000, "stock_available": 9, "is_default": True},
+            {"sku": "KE-L", "name": "L", "price": 160000, "stock_available": 4},
+        ],
+    }
+    product = seller.post("/api/v1/seller/products", json=payload).json()
+    assert product["status"] == "pending" and len(product["variants"]) == 2
+    pid = product["id"]
+    edit_url = f"/api/v1/seller/products/{pid}"
+    moderate = f"/api/v1/admin/products/{pid}/moderate"
+    assert admin.post(moderate, json=rejected).json()["rejection_reason"] == rejected["reason"]
+    updated = seller.put(edit_url, json={"description": "Chất liệu cotton", "image_urls": ["/static/new.jpg"]}).json()
+    assert updated["status"] == "pending" and updated["rejection_reason"] is None
+    assert admin.post(moderate, json={"action": "approve"}).json()["status"] == "approved"
+    added = seller.post(edit_url + "/variants", json={"name": "XL", "price": 180000, "sku": "KE-XL"})
+    assert added.is_success, added.text
+    variant = f"/api/v1/seller/variants/{added.json()['id']}"
+    assert seller.put(variant, json={"price": 181000}).json()["price"] == 181000
+    assert seller.post(variant + "/stock", json={"delta": 7, "reason": "Nhập kho"}).json()["stock_available"] == 7
+    public_url = "/api/v1/products/" + product["slug"]
+    assert seller.get(public_url).status_code == 200
+    assert seller.delete(edit_url).is_success
+    assert seller.get(public_url).status_code == 404
+    assert seller.put(edit_url, json={"name": "Áo kẻ ngang mới"}).json()["status"] == "pending"
+    assert seller.get(public_url).status_code == 404
+    assert admin.post(moderate, json={"action": "approve"}).is_success
+    assert seller.get(public_url).status_code == 200
+
+
+def test_local_ai_disabled_flag(test_env, monkeypatch):
+    from app.core.config import settings
+    from app.business.ai import stt_service
+
+    app, _, _ = test_env
+    client = TestClient(app)
+
+    monkeypatch.setattr(settings, "local_ai_enabled", False)
+    monkeypatch.setattr(settings, "gemini_api_key", None)
+    monkeypatch.setattr(stt_service, "_probe_audio_metrics", lambda _p: (1.5, False))
+
+    caps = client.get("/api/v1/search/capabilities")
+    assert caps.status_code == 200
+    c = caps.json()
+    assert c["text_ai_ready"] is False
+    assert c["vision_ai_ready"] is False
+    assert c["voice_stt_ready"] is False
+    assert c["embedding_ready"] is False
+    assert c["stt_provider"] == "disabled"
+
+    res = client.get("/api/v1/search", params={"q": "Áo Khoác"})
+    assert res.status_code == 200
+    s = res.json()
+    assert s["retrieval_mode"] == "bm25_only"
+    assert s["total"] >= 1
+
+    tr = client.post(
+        "/api/v1/search/transcribe",
+        files={"audio": ("voice.webm", b"fake-audio-bytes-1234", "audio/webm")},
+    )
+    assert tr.status_code == 422
+    assert tr.json()["code"] == "STT_DISABLED"

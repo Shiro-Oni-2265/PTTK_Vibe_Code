@@ -4,19 +4,19 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from '@/hooks/useAuth';
 import { Layout } from '@/components/Layout';
 import { ForbiddenPage, LoadingState, NotFoundPage } from '@/components/StateViews';
-import { HomePage } from '@/pages/HomePage';
-import { SearchPage } from '@/pages/SearchPage';
-import { CategoryPage, ShopPage } from '@/pages/CategoryShopPages';
-import { ProductDetailPage } from '@/pages/ProductDetailPage';
-import { AddressesPage, ProfilePage } from '@/pages/AccountPages';
-import { CartPage, CheckoutPage, OrderConfirmationPage } from '@/pages/CartCheckoutPages';
-import { OrderDetailPage, OrdersListPage } from '@/pages/OrdersPages';
-import { PolicyPage, SupportPage } from '@/pages/SupportPolicyPages';
+import { HomeRoute } from '@/pages/HomePage';
+import { SearchRoute } from '@/pages/SearchPage';
+import { CategoryRoute, ShopRoute } from '@/pages/CategoryShopPages';
+import { ProductDetailRoute } from '@/pages/ProductDetailPage';
+import { AddressesRoute, ProfileRoute } from '@/pages/AccountPages';
+import { CartRoute, CheckoutRoute, OrderConfirmationRoute } from '@/pages/CartCheckoutPages';
+import { OrderDetailRoute, OrdersListRoute } from '@/pages/OrdersPages';
+import { PolicyPage, SupportRoute } from '@/pages/SupportPolicyPages';
 
-const LoginPage = lazy(() => import('@/pages/AuthPages').then(m => ({ default: m.LoginPage })));
-const RegisterPage = lazy(() => import('@/pages/AuthPages').then(m => ({ default: m.RegisterPage })));
-const SellerPortalPage = lazy(() => import('@/pages/SellerPortalPage').then(m => ({ default: m.SellerPortalPage })));
-const AdminPortalPage = lazy(() => import('@/pages/AdminPortalPage').then(m => ({ default: m.AdminPortalPage })));
+const LoginRoute = lazy(() => import('@/pages/AuthPages').then(m => ({ default: m.LoginRoute })));
+const RegisterRoute = lazy(() => import('@/pages/AuthPages').then(m => ({ default: m.RegisterRoute })));
+const SellerPortalRoute = lazy(() => import('@/pages/SellerPortalPage').then(m => ({ default: m.SellerPortalRoute })));
+const AdminPortalRoute = lazy(() => import('@/pages/AdminPortalPage').then(m => ({ default: m.AdminPortalRoute })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -54,28 +54,28 @@ export function App() {
         <BrowserRouter>
           <Routes>
             <Route element={<Layout />}>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/tim-kiem" element={<SearchPage />} />
-              <Route path="/danh-muc/:slug" element={<CategoryPage />} />
-              <Route path="/gian-hang/:slug" element={<ShopPage />} />
-              <Route path="/san-pham/:slug" element={<ProductDetailPage />} />
+              <Route path="/" element={<HomeRoute />} />
+              <Route path="/tim-kiem" element={<SearchRoute />} />
+              <Route path="/danh-muc/:slug" element={<CategoryRoute />} />
+              <Route path="/gian-hang/:slug" element={<ShopRoute />} />
+              <Route path="/san-pham/:slug" element={<ProductDetailRoute />} />
 
-              <Route path="/dang-nhap" element={<Suspense fallback={<LoadingState />}><LoginPage /></Suspense>} />
-              <Route path="/dang-ky" element={<Suspense fallback={<LoadingState />}><RegisterPage /></Suspense>} />
+              <Route path="/dang-nhap" element={<Suspense fallback={<LoadingState />}><LoginRoute /></Suspense>} />
+              <Route path="/dang-ky" element={<Suspense fallback={<LoadingState />}><RegisterRoute /></Suspense>} />
 
-              <Route path="/tai-khoan" element={<RequireAuth><ProfilePage /></RequireAuth>} />
-              <Route path="/tai-khoan/dia-chi" element={<RequireAuth><AddressesPage /></RequireAuth>} />
-              <Route path="/gio-hang" element={<RequireAuth><CartPage /></RequireAuth>} />
-              <Route path="/thanh-toan" element={<RequireAuth><CheckoutPage /></RequireAuth>} />
-              <Route path="/xac-nhan-don" element={<RequireAuth><OrderConfirmationPage /></RequireAuth>} />
-              <Route path="/don-hang" element={<RequireAuth><OrdersListPage /></RequireAuth>} />
-              <Route path="/don-hang/:id" element={<RequireAuth><OrderDetailPage /></RequireAuth>} />
+              <Route path="/tai-khoan" element={<RequireAuth><ProfileRoute /></RequireAuth>} />
+              <Route path="/tai-khoan/dia-chi" element={<RequireAuth><AddressesRoute /></RequireAuth>} />
+              <Route path="/gio-hang" element={<RequireAuth><CartRoute /></RequireAuth>} />
+              <Route path="/thanh-toan" element={<RequireAuth><CheckoutRoute /></RequireAuth>} />
+              <Route path="/xac-nhan-don" element={<RequireAuth><OrderConfirmationRoute /></RequireAuth>} />
+              <Route path="/don-hang" element={<RequireAuth><OrdersListRoute /></RequireAuth>} />
+              <Route path="/don-hang/:id" element={<RequireAuth><OrderDetailRoute /></RequireAuth>} />
 
-              <Route path="/kenh-nguoi-ban" element={<RequireAuth roles={['seller']}><SellerPortalPage /></RequireAuth>} />
-              <Route path="/quan-tri" element={<RequireAuth roles={['admin']}><AdminPortalPage /></RequireAuth>} />
+              <Route path="/kenh-nguoi-ban" element={<RequireAuth roles={['seller']}><SellerPortalRoute /></RequireAuth>} />
+              <Route path="/quan-tri" element={<RequireAuth roles={['admin']}><AdminPortalRoute /></RequireAuth>} />
 
               <Route path="/chinh-sach" element={<PolicyPage />} />
-              <Route path="/ho-tro" element={<SupportPage />} />
+              <Route path="/ho-tro" element={<SupportRoute />} />
               <Route path="/403" element={<ForbiddenPage />} />
               <Route path="*" element={<NotFoundPage />} />
             </Route>
