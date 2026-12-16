@@ -1,8 +1,10 @@
 from pathlib import Path
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker, Session
 
 from app.core.config import settings
+from app.core.spec_matcher import bm_spec_match
 
 
 def _ensure_sqlite_dir(url: str) -> None:
@@ -24,6 +26,12 @@ engine = create_engine(
     future=True,
     pool_pre_ping=True,
 )
+
+
+@event.listens_for(Engine, "connect")
+def _register_sqlite_functions(dbapi_connection, _connection_record):
+    if hasattr(dbapi_connection, "create_function"):
+        dbapi_connection.create_function("bm_spec_match", 3, bm_spec_match)
 
 
 @event.listens_for(engine, "connect")

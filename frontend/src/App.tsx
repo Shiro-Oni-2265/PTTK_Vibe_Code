@@ -64,12 +64,12 @@ export function App() {
               <Route path="/dang-ky" element={<Suspense fallback={<LoadingState />}><RegisterRoute /></Suspense>} />
 
               <Route path="/tai-khoan" element={<RequireAuth><ProfileRoute /></RequireAuth>} />
-              <Route path="/tai-khoan/dia-chi" element={<RequireAuth><AddressesRoute /></RequireAuth>} />
-              <Route path="/gio-hang" element={<RequireAuth><CartRoute /></RequireAuth>} />
-              <Route path="/thanh-toan" element={<RequireAuth><CheckoutRoute /></RequireAuth>} />
-              <Route path="/xac-nhan-don" element={<RequireAuth><OrderConfirmationRoute /></RequireAuth>} />
-              <Route path="/don-hang" element={<RequireAuth><OrdersListRoute /></RequireAuth>} />
-              <Route path="/don-hang/:id" element={<RequireAuth><OrderDetailRoute /></RequireAuth>} />
+              <Route path="/tai-khoan/dia-chi" element={<RequireAuth roles={['customer']}><AddressesRoute /></RequireAuth>} />
+              <Route path="/gio-hang" element={<RequireAuth roles={['customer']}><CartRoute /></RequireAuth>} />
+              <Route path="/thanh-toan" element={<RequireAuth roles={['customer']}><CheckoutRoute /></RequireAuth>} />
+              <Route path="/xac-nhan-don" element={<RequireAuth roles={['customer']}><OrderConfirmationRoute /></RequireAuth>} />
+              <Route path="/don-hang" element={<RequireAuth roles={['customer']}><OrdersListRoute /></RequireAuth>} />
+              <Route path="/don-hang/:id" element={<RequireAuth roles={['customer']}><OrderDetailRoute /></RequireAuth>} />
 
               <Route path="/kenh-nguoi-ban" element={<RequireAuth roles={['seller']}><SellerPortalRoute /></RequireAuth>} />
               <Route path="/quan-tri" element={<RequireAuth roles={['admin']}><AdminPortalRoute /></RequireAuth>} />

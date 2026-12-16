@@ -2,11 +2,7 @@ import re
 from collections import defaultdict
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
-from app.data.entities.commerce import CartItem
-from app.data.entities.user import User
-from app.data.repositories.catalog_repo import CatalogRepository
-from app.data.repositories.commerce_repo import CommerceRepository
+from app.business.domain.customer import DomainRuleError
 from app.business.dto.commerce import (
     CartAddRequest,
     CartItemOut,
@@ -14,6 +10,12 @@ from app.business.dto.commerce import (
     CartShopGroupOut,
     CartUpdateRequest,
 )
+from app.business.mappers import CartOrderMapper
+from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
+from app.data.entities.commerce import CartItem
+from app.data.entities.user import User
+from app.data.repositories.catalog_repo import CatalogRepository
+from app.data.repositories.commerce_repo import CommerceRepository
 
 
 class CartService:
@@ -23,7 +25,7 @@ class CartService:
         self.cat_repo = CatalogRepository(db)
 
     def direct_items(self, user: User, buy: str) -> list[CartItem]:
-        """Build transient lines. Prices and product status always come from the catalog."""
+        """Build transient lines without modifying persistent cart. Prices come from catalog."""
         tokens = buy.split(",")
         if len(tokens) > 100:
             raise ValidationAppError("Chỉ mua trực tiếp tối đa 100 phân loại mỗi lần.")
@@ -39,9 +41,17 @@ class CartService:
             variant = self.cat_repo.get_variant_by_id(variant_id)
             if not variant:
                 raise NotFoundError("Không tìm thấy phân loại đã chọn.")
-            items.append(CartItem(id=-variant_id, user_id=user.id, variant=variant,
-                                  variant_id=variant_id, selected=True, quantity=quantity,
-                                  added_price=variant.price))
+            items.append(
+                CartItem(
+                    id=-variant_id,
+                    user_id=user.id,
+                    variant=variant,
+                    variant_id=variant_id,
+                    selected=True,
+                    quantity=quantity,
+                    added_price=variant.price,
+                )
+            )
         return items
 
     def get_cart(self, user: User, buy: str | None = None) -> CartOut:
@@ -135,31 +145,47 @@ class CartService:
 
     def add_item(self, user: User, payload: CartAddRequest) -> CartOut:
         v = self.cat_repo.get_variant_by_id(payload.variant_id)
-        if not v or not v.is_active or v.product.status != "approved" or v.product.is_archived or v.product.shop.status != "approved":
+        if (
+            not v
+            or not v.is_active
+            or v.product.status != "approved"
+            or v.product.is_archived
+            or v.product.shop.status != "approved"
+        ):
             raise NotFoundError("Sản phẩm hoặc phân loại không khả dụng.")
         if v.stock_available <= 0:
             raise ConflictError("Phân loại sản phẩm này đã hết hàng.", code="OUT_OF_STOCK")
 
-        existing = self.repo.get_cart_item(user.id, v.id)
-        new_qty = (existing.quantity if existing else 0) + payload.quantity
-        if new_qty > 99:
-            raise ValidationAppError("Mỗi phân loại trong giỏ chỉ được chọn tối đa 99 sản phẩm.")
-        if new_qty > v.stock_available:
-            raise ConflictError(
-                f"Số lượng vượt quá tồn kho hiện tại ({v.stock_available}).",
-                code="INSUFFICIENT_STOCK",
+        records = self.repo.list_cart_items(user.id)
+        domain_cart = CartOrderMapper.cart_to_domain(user.id, records)
+        try:
+            merged = domain_cart.add_or_merge(
+                variant_id=v.id,
+                product_id=v.product.id,
+                shop_id=v.product.shop_id,
+                sku=v.sku,
+                product_name=v.product.name,
+                variant_name=v.name,
+                quantity=payload.quantity,
+                current_price=v.price,
+                stock_available=v.stock_available,
             )
+        except DomainRuleError as exc:
+            if exc.status_code == 409:
+                raise ConflictError(exc.message, code=exc.code)
+            raise ValidationAppError(exc.message, code=exc.code)
 
+        existing = self.repo.get_cart_item(user.id, v.id)
         if existing:
-            existing.quantity = new_qty
-            existing.added_price = v.price
+            existing.quantity = merged.quantity
+            existing.added_price = merged.added_price
             existing.selected = True
         else:
             self.repo.add(
                 CartItem(
                     user_id=user.id,
                     variant_id=v.id,
-                    quantity=payload.quantity,
+                    quantity=merged.quantity,
                     selected=True,
                     added_price=v.price,
                 )
@@ -175,29 +201,35 @@ class CartService:
         if not v:
             raise NotFoundError("Phân loại sản phẩm không còn tồn tại.")
 
-        if payload.quantity is not None:
-            if payload.quantity < 1:
-                raise ValidationAppError("Số lượng phải lớn hơn hoặc bằng 1.")
-            if payload.quantity > v.stock_available:
-                raise ConflictError(
-                    f"Chỉ còn {v.stock_available} sản phẩm khả dụng.",
-                    code="INSUFFICIENT_STOCK",
-                )
-            ci.quantity = payload.quantity
+        records = self.repo.list_cart_items(user.id)
+        domain_cart = CartOrderMapper.cart_to_domain(user.id, records)
+        try:
+            if payload.quantity is not None:
+                domain_cart.update_quantity(item_id, payload.quantity, v.stock_available)
+                ci.quantity = payload.quantity
+        except DomainRuleError as exc:
+            if exc.status_code == 409:
+                raise ConflictError(exc.message, code=exc.code)
+            raise ValidationAppError(exc.message, code=exc.code)
 
         if payload.selected is not None:
             ci.selected = payload.selected
-
         if payload.confirm_price:
             ci.added_price = v.price
 
         self.db.commit()
         return self.get_cart(user)
 
-    def confirm_all_prices(self, user: User) -> CartOut:
+    def select_shop(self, user: User, shop_id: int, selected: bool) -> CartOut:
+        self.repo.select_shop_cart_items(user.id, shop_id, selected)
+        self.db.commit()
+        return self.get_cart(user)
+
+    def confirm_all_prices(self, user: User, *, only_selected: bool = True) -> CartOut:
         items = self.repo.list_cart_items(user.id)
         for ci in items:
-            ci.added_price = ci.variant.price
+            if not only_selected or ci.selected:
+                ci.added_price = ci.variant.price
         self.db.commit()
         return self.get_cart(user)
 
@@ -208,3 +240,31 @@ class CartService:
         self.repo.delete_cart_item(ci)
         self.db.commit()
         return self.get_cart(user)
+
+    def repurchase_preview(self, user: User, order_id: int) -> dict:
+        o = self.repo.get_order_by_id(order_id)
+        if not o or o.customer_id != user.id:
+            raise NotFoundError("Không tìm thấy đơn hàng.")
+        tokens = []
+        warnings = []
+        for it in o.items:
+            v = self.cat_repo.get_variant_by_id(it.variant_id)
+            if not v or not v.is_active or v.product.status != "approved" or v.product.is_archived or v.product.shop.status != "approved":
+                warnings.append(f"{it.product_name_snapshot} ({it.variant_name_snapshot}) hiện không còn mở bán.")
+                continue
+            if v.stock_available <= 0:
+                warnings.append(f"{it.product_name_snapshot} ({it.variant_name_snapshot}) đã hết hàng.")
+                continue
+            qty = min(it.quantity, v.stock_available)
+            if qty < it.quantity:
+                warnings.append(f"{it.product_name_snapshot} ({it.variant_name_snapshot}) chỉ còn {v.stock_available} sản phẩm.")
+            if v.price != it.unit_price_snapshot:
+                warnings.append(f"Giá của {it.product_name_snapshot} đã thay đổi từ {it.unit_price_snapshot}đ thành {v.price}đ.")
+            tokens.append(f"{v.id}:{qty}")
+        if not tokens:
+            raise ConflictError(
+                warnings[0] if warnings else "Không có sản phẩm nào trong đơn còn khả dụng để mua lại.",
+                code="REPURCHASE_UNAVAILABLE",
+            )
+        buy = ",".join(tokens)
+        return {"buy": buy, "warnings": warnings, "cart": self.get_cart(user, buy)}

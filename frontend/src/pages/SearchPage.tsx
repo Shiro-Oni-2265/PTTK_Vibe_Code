@@ -4,6 +4,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Filter, X } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
+import { PRODUCT_TYPE_LABELS } from '@/lib/format';
 import type {
   AICapabilities,
   Category,
@@ -12,8 +13,19 @@ import type {
   SearchInterpretResponse,
   Shop,
 } from '@/types/api';
+import { buildCategoryTree } from '@/components/CategoryNav';
 import { ProductCard } from '@/components/ProductCard';
 import { EmptyState, ErrorState, LoadingState } from '@/components/StateViews';
+
+const SPEC_FIELDS = [
+  { param: 'spec_size', key: 'size', label: 'Kích cỡ / Cỡ giày', placeholder: 'VD: M, L, 41' },
+  { param: 'spec_ram', key: 'ram', label: 'RAM', placeholder: 'VD: 16GB' },
+  { param: 'spec_storage', key: 'storage', label: 'Dung lượng', placeholder: 'VD: 512GB' },
+  { param: 'spec_os', key: 'os', label: 'Hệ điều hành', placeholder: 'VD: Android, iOS' },
+  { param: 'spec_connection_type', key: 'connection_type', label: 'Kiểu kết nối', placeholder: 'VD: Bluetooth' },
+  { param: 'spec_author', key: 'author', label: 'Tác giả', placeholder: 'Tên tác giả' },
+  { param: 'spec_isbn', key: 'isbn', label: 'Mã ISBN', placeholder: '10 hoặc 13 số' },
+] as const;
 
 function useSearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -23,21 +35,41 @@ function useSearchPage() {
   const q = searchParams.get('q') || '';
   const category = searchParams.get('category') || '';
   const shop = searchParams.get('shop') || '';
+  const productType = searchParams.get('product_type') || '';
   const minPriceStr = searchParams.get('min_price') || '';
   const maxPriceStr = searchParams.get('max_price') || '';
   const inStockOnly = searchParams.get('in_stock') === '1';
   const sort = searchParams.get('sort') || 'relevant';
   const page = Math.max(1, Number(searchParams.get('page') || '1'));
 
+  const specUrlValues: Record<string, string> = {};
+  const specFilterDict: Record<string, string> = {};
+  for (const f of SPEC_FIELDS) {
+    const val = searchParams.get(f.param) || '';
+    if (val) {
+      specUrlValues[f.param] = val;
+      specFilterDict[f.key] = val;
+    }
+  }
+
   const aiIntent = state?.aiInterpret?.intent ?? null;
   const [showFilters, setShowFilters] = useState(false);
   const [minInput, setMinInput] = useState(minPriceStr);
   const [maxInput, setMaxInput] = useState(maxPriceStr);
+  const [specDraft, setSpecDraft] = useState<Record<string, string>>(specUrlValues);
+  const [clarifyInput, setClarifyInput] = useState('');
+  const [clarifying, setClarifying] = useState(false);
 
   useEffect(() => {
     setMinInput(minPriceStr);
     setMaxInput(maxPriceStr);
-  }, [minPriceStr, maxPriceStr]);
+    const nextDraft: Record<string, string> = {};
+    for (const f of SPEC_FIELDS) {
+      const val = searchParams.get(f.param) || '';
+      if (val) nextDraft[f.param] = val;
+    }
+    setSpecDraft(nextDraft);
+  }, [minPriceStr, maxPriceStr, searchParams]);
 
   const { data: categories = [] } = useQuery({
     queryKey: ['categories'],
@@ -65,8 +97,23 @@ function useSearchPage() {
     setSearchParams(next, { state: intent ? { ...state, aiInterpret: { ...state?.aiInterpret, intent } } : null });
   };
 
+  const serializedSpecs = JSON.stringify(specUrlValues);
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['search', 'exec', q, category, shop, minPriceStr, maxPriceStr, inStockOnly, sort, page, aiIntent],
+    queryKey: [
+      'search',
+      'exec',
+      q,
+      category,
+      shop,
+      productType,
+      minPriceStr,
+      maxPriceStr,
+      inStockOnly,
+      serializedSpecs,
+      sort,
+      page,
+      aiIntent,
+    ],
     queryFn: async () => {
       if (aiIntent) {
         return apiRequest<SearchExecuteResponse>('/api/v1/search', {
@@ -75,9 +122,11 @@ function useSearchPage() {
             intent: aiIntent,
             category_slug: category || null,
             shop_slug: shop || null,
+            product_type: productType || null,
             min_price: minPriceStr ? Number(minPriceStr) : null,
             max_price: maxPriceStr ? Number(maxPriceStr) : null,
             in_stock_only: inStockOnly,
+            spec_filters: specFilterDict,
             sort,
             page,
             page_size: 20,
@@ -88,9 +137,13 @@ function useSearchPage() {
       if (q) sp.set('q', q);
       if (category) sp.set('category', category);
       if (shop) sp.set('shop', shop);
+      if (productType) sp.set('product_type', productType);
       if (minPriceStr) sp.set('min_price', minPriceStr);
       if (maxPriceStr) sp.set('max_price', maxPriceStr);
       if (inStockOnly) sp.set('in_stock_only', 'true');
+      Object.entries(specUrlValues).forEach(([k, v]) => {
+        if (v) sp.set(k, v);
+      });
       sp.set('sort', sort);
       sp.set('page', String(page));
       sp.set('page_size', '20');
@@ -124,44 +177,154 @@ function useSearchPage() {
       max_price: maxInput.trim() ? maxInput.trim() : null,
     });
   };
+
+  const applySpecFilters = () => {
+    const patch: Record<string, string | null> = {};
+    for (const f of SPEC_FIELDS) {
+      patch[f.param] = specDraft[f.param]?.trim() || null;
+    }
+    updateParam(patch);
+  };
+
+  const submitFollowUpClarification = async () => {
+    const extra = clarifyInput.trim();
+    if (!extra) return;
+    setClarifying(true);
+    try {
+      const fd = new FormData();
+      fd.append('text', extra);
+      if (data?.applied_intent) {
+        fd.append('previous_intent', JSON.stringify(data.applied_intent));
+      }
+      const res = await apiRequest<SearchInterpretResponse>('/api/v1/search/interpret', {
+        method: 'POST',
+        body: fd,
+      });
+      setClarifyInput('');
+      updateParam(
+        {
+          q: res.intent.normalized_query || null,
+          category: res.intent.category_slug || null,
+          min_price: res.intent.min_price ? String(res.intent.min_price) : null,
+          max_price: res.intent.max_price ? String(res.intent.max_price) : null,
+        },
+        res.intent
+      );
+    } finally {
+      setClarifying(false);
+    }
+  };
+
   return {
     viewProps: {
-      showFilters, setShowFilters, category, shop, minPriceStr, maxPriceStr,
-      inStockOnly, setSearchParams, q, updateParam, categories,
-      shops, minInput, setMinInput, maxInput, setMaxInput, applyPriceFilter,
-      caps, data, removeChip, sort, isLoading, isError, refetch, page,
+      showFilters,
+      setShowFilters,
+      category,
+      shop,
+      productType,
+      minPriceStr,
+      maxPriceStr,
+      inStockOnly,
+      specUrlValues,
+      specDraft,
+      setSpecDraft,
+      applySpecFilters,
+      clarifyInput,
+      setClarifyInput,
+      clarifying,
+      submitFollowUpClarification,
+      setSearchParams,
+      q,
+      updateParam,
+      categories,
+      shops,
+      minInput,
+      setMinInput,
+      maxInput,
+      setMaxInput,
+      applyPriceFilter,
+      caps,
+      data,
+      removeChip,
+      sort,
+      isLoading,
+      isError,
+      refetch,
+      page,
     },
   };
 }
 
-type SearchPageProps = Extract<ReturnType<typeof useSearchPage>, { viewProps: object }>["viewProps"];
+type SearchPageProps = Extract<ReturnType<typeof useSearchPage>, { viewProps: object }>['viewProps'];
 
 export class SearchPage extends Component<SearchPageProps> {
   render() {
     const {
-      showFilters, setShowFilters, category, shop, minPriceStr, maxPriceStr,
-      inStockOnly, setSearchParams, q, updateParam, categories,
-      shops, minInput, setMinInput, maxInput, setMaxInput, applyPriceFilter,
-      caps, data, removeChip, sort, isLoading, isError, refetch, page,
+      showFilters,
+      setShowFilters,
+      category,
+      shop,
+      productType,
+      minPriceStr,
+      maxPriceStr,
+      inStockOnly,
+      specUrlValues,
+      specDraft,
+      setSpecDraft,
+      applySpecFilters,
+      clarifyInput,
+      setClarifyInput,
+      clarifying,
+      submitFollowUpClarification,
+      setSearchParams,
+      q,
+      updateParam,
+      categories,
+      shops,
+      minInput,
+      setMinInput,
+      maxInput,
+      setMaxInput,
+      applyPriceFilter,
+      caps,
+      data,
+      removeChip,
+      sort,
+      isLoading,
+      isError,
+      refetch,
+      page,
     } = this.props;
+
+    const categoryTree = buildCategoryTree(categories);
+    const hasAnyFilter = Boolean(
+      category || shop || productType || minPriceStr || maxPriceStr || inStockOnly || Object.keys(specUrlValues).length > 0
+    );
+
     return (
       <div className="bm-container px-3 sm:px-4 py-4">
         <div className="flex flex-col lg:flex-row gap-4 items-start py-2">
           {/* Filters Sidebar */}
-          <button className="lg:hidden flex items-center gap-2 py-2 text-sm font-medium"
-            aria-expanded={showFilters} aria-controls="filters" onClick={() => setShowFilters(!showFilters)}>
+          <button
+            type="button"
+            className="lg:hidden flex items-center gap-2 py-2 text-sm font-medium"
+            aria-expanded={showFilters}
+            aria-controls="filters"
+            onClick={() => setShowFilters(!showFilters)}
+          >
             <Filter size={16} />{showFilters ? 'Đóng bộ lọc' : 'Lọc sản phẩm'}
           </button>
-          <aside id="filters" className={`${showFilters ? '' : 'hidden'} lg:block w-full lg:w-[248px] shrink-0 space-y-5 lg:pr-5`}>
+          <aside id="filters" className={`${showFilters ? '' : 'hidden'} lg:block w-full lg:w-[256px] shrink-0 space-y-5 lg:pr-5`}>
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-bm-text flex items-center gap-1.5">
                 <Filter className="h-4 w-4 text-bm-primary" />
                 Bộ lọc tìm kiếm
               </h2>
-              {(category || shop || minPriceStr || maxPriceStr || inStockOnly) && (
+              {hasAnyFilter && (
                 <button
                   type="button"
                   onClick={() => {
+                    setSpecDraft({});
                     setSearchParams(q ? { q } : {});
                   }}
                   className="text-xs text-bm-primary hover:underline cursor-pointer"
@@ -172,22 +335,44 @@ export class SearchPage extends Component<SearchPageProps> {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-bm-text mb-1.5">Danh mục</label>
+              <label htmlFor="filter-category" className="block text-xs font-semibold text-bm-text mb-1.5">Danh mục</label>
               <select
+                id="filter-category"
                 value={category}
                 onChange={(e) => updateParam({ category: e.target.value || null })}
                 className="w-full rounded-lg border border-bm-border px-2.5 py-2 text-xs bg-white"
               >
                 <option value="">Tất cả danh mục</option>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.slug}>{c.name}</option>
+                {categoryTree.map(({ category: root, children }) => (
+                  <optgroup key={root.id} label={root.name}>
+                    <option value={root.slug}>Tất cả {root.name}</option>
+                    {children.map((ch) => (
+                      <option key={ch.id} value={ch.slug}>— {ch.name}</option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-bm-text mb-1.5">Gian hàng</label>
+              <label htmlFor="filter-product-type" className="block text-xs font-semibold text-bm-text mb-1.5">Loại sản phẩm</label>
               <select
+                id="filter-product-type"
+                value={productType}
+                onChange={(e) => updateParam({ product_type: e.target.value || null })}
+                className="w-full rounded-lg border border-bm-border px-2.5 py-2 text-xs bg-white"
+              >
+                <option value="">Tất cả loại sản phẩm</option>
+                {Object.entries(PRODUCT_TYPE_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>{label}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="filter-shop" className="block text-xs font-semibold text-bm-text mb-1.5">Gian hàng</label>
+              <select
+                id="filter-shop"
                 value={shop}
                 onChange={(e) => updateParam({ shop: e.target.value || null })}
                 className="w-full rounded-lg border border-bm-border px-2.5 py-2 text-xs bg-white"
@@ -208,7 +393,7 @@ export class SearchPage extends Component<SearchPageProps> {
                   placeholder="Từ"
                   value={minInput}
                   onChange={(e) => setMinInput(e.target.value)}
-                  className="w-full rounded-lg border border-bm-border px-2.5 py-1.5 text-xs"
+                  className="w-full min-w-0 rounded-lg border border-bm-border px-2.5 py-1.5 text-xs"
                 />
                 <span className="text-bm-text-muted">-</span>
                 <input
@@ -217,7 +402,7 @@ export class SearchPage extends Component<SearchPageProps> {
                   placeholder="Đến"
                   value={maxInput}
                   onChange={(e) => setMaxInput(e.target.value)}
-                  className="w-full rounded-lg border border-bm-border px-2.5 py-1.5 text-xs"
+                  className="w-full min-w-0 rounded-lg border border-bm-border px-2.5 py-1.5 text-xs"
                 />
               </div>
               <button
@@ -228,6 +413,36 @@ export class SearchPage extends Component<SearchPageProps> {
                 Áp dụng khoảng giá
               </button>
             </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                applySpecFilters();
+              }}
+              className="pt-3 border-t border-[#edf0f4] space-y-2.5"
+            >
+              <p className="text-xs font-semibold text-bm-text">Thông số / Thuộc tính (cùng SKU)</p>
+              <div className="space-y-2">
+                {SPEC_FIELDS.map((f) => (
+                  <label key={f.param} className="block text-[11px] text-bm-text-muted">
+                    <span className="block mb-0.5">{f.label}</span>
+                    <input
+                      type="text"
+                      value={specDraft[f.param] ?? ''}
+                      placeholder={f.placeholder}
+                      onChange={(e) => setSpecDraft({ ...specDraft, [f.param]: e.target.value })}
+                      className="w-full rounded-lg border border-bm-border bg-white px-2.5 py-1.5 text-xs text-bm-text"
+                    />
+                  </label>
+                ))}
+              </div>
+              <button
+                type="submit"
+                className="w-full py-1.5 rounded-lg text-xs font-semibold border border-bm-primary text-bm-primary hover:bg-bm-bg-soft cursor-pointer"
+              >
+                Áp dụng thông số
+              </button>
+            </form>
 
             <label className="flex items-center gap-2 text-xs text-bm-text cursor-pointer">
               <input
@@ -242,7 +457,7 @@ export class SearchPage extends Component<SearchPageProps> {
             {caps && (
               <div className="pt-3 border-t border-[#edf0f4] text-[11px] text-bm-text-muted">
                 <p className="font-semibold text-bm-text mb-0.5">Tìm kiếm nâng cao</p>
-                <p>{caps.vision_ai_ready ? 'Bạn có thể tìm sản phẩm bằng ảnh.' : 'Tìm bằng ảnh hiện chưa khả dụng. Bạn vẫn có thể nhập từ khóa.'}</p>
+                <p>{caps.message || (caps.vision_ai_ready ? 'Bạn có thể tìm sản phẩm bằng ảnh.' : 'Tìm bằng ảnh hiện chưa khả dụng. Bạn vẫn có thể nhập từ khóa.')}</p>
               </div>
             )}
           </aside>
@@ -250,7 +465,7 @@ export class SearchPage extends Component<SearchPageProps> {
           {/* Results */}
           <div className="w-full lg:flex-1 min-w-0 space-y-4">
             {/* AI Understanding Chips */}
-            {data && (data.chips.length > 0 || data.applied_intent.fallback_notice || data.applied_intent.image_description) && (
+            {data && (data.chips.length > 0 || data.applied_intent.fallback_notice || data.applied_intent.image_description || data.requires_clarification || data.applied_intent.clarification_needed) && (
               <div className="rounded-lg p-4 bg-bm-bg">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-bm-primary mb-2">
                   <span>Tiêu chí tìm kiếm</span>
@@ -284,18 +499,64 @@ export class SearchPage extends Component<SearchPageProps> {
                 {data.applied_intent.fallback_notice && (
                   <p className="text-[11px] text-amber-800 mt-2">{data.applied_intent.fallback_notice}</p>
                 )}
-                {data.applied_intent.clarification_needed && (
-                  <p className="text-[11px] text-bm-primary mt-1.5">
-                    Gợi ý làm rõ: {data.applied_intent.clarification_needed}
-                  </p>
+                {(data.requires_clarification || data.applied_intent.clarification_needed) && (
+                  <form
+                    className="mt-2.5 pt-2 border-t border-bm-border space-y-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void submitFollowUpClarification();
+                    }}
+                  >
+                    <p className="text-xs font-medium text-bm-primary">
+                      Gợi ý làm rõ: {data.applied_intent.clarification_needed || 'Hãy bổ sung loại sản phẩm, màu sắc hoặc ngân sách mong muốn.'}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        value={clarifyInput}
+                        onChange={(e) => setClarifyInput(e.target.value)}
+                        placeholder="Nhập thêm thông tin để tìm chính xác hơn..."
+                        className="flex-1 min-w-[200px] rounded-lg border border-bm-border bg-white px-3 py-1.5 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={clarifying || !clarifyInput.trim()}
+                        className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bm-btn-primary disabled:opacity-50 cursor-pointer"
+                      >
+                        {clarifying ? 'Đang cập nhật...' : 'Bổ sung & Tìm tiếp'}
+                      </button>
+                    </div>
+                  </form>
                 )}
+              </div>
+            )}
+
+            {/* Active Spec/Type Chips */}
+            {(productType || Object.keys(specUrlValues).length > 0) && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {productType && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-bm-bg-soft text-bm-primary font-medium">
+                    Loại: {PRODUCT_TYPE_LABELS[productType] || productType}
+                    <button type="button" onClick={() => updateParam({ product_type: null })} aria-label="Bỏ loại sản phẩm">
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                )}
+                {SPEC_FIELDS.filter((f) => specUrlValues[f.param]).map((f) => (
+                  <span key={f.param} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-bm-bg border border-bm-border text-bm-text font-medium">
+                    {f.label}: {specUrlValues[f.param]}
+                    <button type="button" onClick={() => updateParam({ [f.param]: null })} aria-label={`Bỏ ${f.label}`}>
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
               </div>
             )}
 
             {/* Sort Header */}
             <div className="py-2 flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-bm-text">
-                Tìm thấy <span className="font-bold text-bm-primary">{data?.total ?? 0}</span> sản phẩm
+                Tìm thấy <span className="font-bold text-bm-primary tabular-nums">{data?.total ?? 0}</span> sản phẩm
                 {q ? <> cho từ khóa <span className="font-semibold">“{q}”</span></> : null}
               </p>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -348,7 +609,7 @@ export class SearchPage extends Component<SearchPageProps> {
                     >
                       Trang trước
                     </button>
-                    <span className="text-xs text-bm-text-muted">
+                    <span className="text-xs text-bm-text-muted tabular-nums">
                       Trang {data.page} / {data.total_pages}
                     </span>
                     <button
@@ -372,6 +633,6 @@ export class SearchPage extends Component<SearchPageProps> {
 
 export function SearchRoute() {
   const state = useSearchPage();
-  if (!state || !("viewProps" in state)) return state;
+  if (!state || !('viewProps' in state)) return state;
   return <SearchPage {...state.viewProps} />;
 }

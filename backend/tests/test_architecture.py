@@ -14,7 +14,8 @@ def sources(folder):
 def test_layer_dependencies():
     forbidden = {
         "presentation/controllers": ("app.data", "sqlalchemy", "app.business.ai"),
-        "business": ("app.presentation",),
+        "business": ("app.presentation", "fastapi"),
+        "business/domain": ("app.data", "app.presentation", "app.core", "sqlalchemy", "fastapi", "pydantic"),
         "data": ("app.business", "app.presentation", "fastapi"),
         "core": ("app.business", "app.presentation", "app.data"),
     }

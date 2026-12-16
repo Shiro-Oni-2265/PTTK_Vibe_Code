@@ -1,26 +1,30 @@
-from sqlalchemy import func, update, select, asc, desc
+from sqlalchemy import asc, desc, exists, func, or_, select, update
 from sqlalchemy.orm import selectinload
 
-from app.data.repositories.base import Repository
+from app.core.spec_matcher import SPEC_FILTER_ALIASES, canonical_spec_key
 from app.data.entities.catalog import (
     Category,
-    Shop,
+    InventoryAdjustment,
     Product,
     ProductImage,
     ProductVariant,
-    InventoryAdjustment,
+    Shop,
+    VariantPriceHistory,
 )
 from app.data.entities.commerce import Review
+from app.data.repositories.base import Repository
 
 
 class CatalogRepository(Repository[
-    Product | ProductVariant | ProductImage | Shop | Category | InventoryAdjustment
+    Product | ProductVariant | ProductImage | Shop | Category | InventoryAdjustment | VariantPriceHistory
 ]):
 
     def list_categories(self) -> list[Category]:
         return list(
             self.db.scalars(
-                select(Category).where(Category.is_active == True).order_by(Category.sort_order.asc(), Category.id.asc())
+                select(Category)
+                .where(Category.is_active == True)
+                .order_by(Category.parent_id.asc().nullsfirst(), Category.sort_order.asc(), Category.id.asc())
             ).all()
         )
 
@@ -30,10 +34,28 @@ class CatalogRepository(Repository[
     def get_category_by_id(self, cat_id: int) -> Category | None:
         return self.db.get(Category, cat_id)
 
-    def list_shops(self, status: str | None = "approved") -> list[Shop]:
+    def category_tree_ids(self, category_slug: str) -> list[int]:
+        cats = self.list_categories()
+        root = next((c for c in cats if c.slug == category_slug), None)
+        if not root:
+            return []
+        ids = {root.id}
+        changed = True
+        while changed:
+            changed = False
+            for c in cats:
+                if c.parent_id in ids and c.id not in ids:
+                    ids.add(c.id)
+                    changed = True
+        return sorted(ids)
+
+    def list_shops(self, status: str | None = "approved", q: str | None = None) -> list[Shop]:
         stmt = select(Shop)
         if status:
             stmt = stmt.where(Shop.status == status)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            stmt = stmt.where(or_(Shop.name.ilike(like), Shop.slug.ilike(like), Shop.city.ilike(like)))
         stmt = stmt.order_by(Shop.id.asc())
         return list(self.db.scalars(stmt).all())
 
@@ -83,22 +105,140 @@ class CatalogRepository(Repository[
     def get_variant_by_sku(self, sku: str) -> ProductVariant | None:
         return self.db.scalar(select(ProductVariant).where(ProductVariant.sku == sku))
 
+    def get_fresh_variant(self, variant_id: int) -> ProductVariant | None:
+        v = self.db.get(ProductVariant, variant_id)
+        if v is not None:
+            self.db.refresh(v)
+        return v
+
+    def _same_sku_clause(
+        self,
+        *,
+        min_price: int | None,
+        max_price: int | None,
+        in_stock_only: bool,
+        spec_filters: dict[str, str] | None,
+    ):
+        conds = [
+            ProductVariant.product_id == Product.id,
+            ProductVariant.is_active == True,
+        ]
+        if min_price is not None:
+            conds.append(ProductVariant.price >= min_price)
+        if max_price is not None:
+            conds.append(ProductVariant.price <= max_price)
+        if in_stock_only:
+            conds.append(ProductVariant.stock_available > 0)
+        if spec_filters:
+            for raw_k, raw_v in spec_filters.items():
+                val = (raw_v or "").strip()
+                if not val:
+                    continue
+                kind, keys = canonical_spec_key(raw_k)
+                sku_keys, sku_matches, product_matches = [], [], []
+                for k in keys:
+                    path = f'$."{k}"'
+                    variant = func.json_extract(ProductVariant.attributes_json, path)
+                    product = func.json_extract(Product.specs_json, path)
+                    sku_keys.append(variant.is_not(None) & (func.trim(func.cast(variant, Product.slug.type)) != ""))
+                    sku_matches.append(func.bm_spec_match(kind, variant, val) == 1)
+                    product_matches.append(func.bm_spec_match(kind, product, val) == 1)
+                # SKU-level attribute overrides product-level fallback; all constraints hold on the SAME SKU row.
+                conds.append(or_(*sku_matches, (~or_(*sku_keys)) & or_(*product_matches)))
+        return exists(select(1).where(*conds))
+
+    def _apply_public_filters(
+        self,
+        stmt,
+        *,
+        q: str | None = None,
+        category_slug: str | None = None,
+        shop_slug: str | None = None,
+        product_type: str | None = None,
+        min_price: int | None = None,
+        max_price: int | None = None,
+        featured: bool | None = None,
+        in_stock_only: bool = False,
+        spec_filters: dict[str, str] | None = None,
+    ):
+        stmt = stmt.where(
+            Product.status == "approved",
+            Product.is_archived == False,
+            Shop.status == "approved",
+            self._same_sku_clause(
+                min_price=min_price,
+                max_price=max_price,
+                in_stock_only=in_stock_only,
+                spec_filters=spec_filters,
+            ),
+        )
+        if q and q.strip():
+            like_q = f"%{q.strip()}%"
+            stmt = stmt.where(
+                Product.name.ilike(like_q)
+                | Product.short_description.ilike(like_q)
+                | Product.brand.ilike(like_q)
+                | Category.name.ilike(like_q)
+            )
+        if category_slug:
+            cat_ids = self.category_tree_ids(category_slug)
+            if not cat_ids:
+                stmt = stmt.where(Product.id == -1)
+            else:
+                stmt = stmt.where(Product.category_id.in_(cat_ids))
+        if shop_slug:
+            stmt = stmt.where(Shop.slug == shop_slug)
+        if product_type:
+            stmt = stmt.where(Product.product_type == product_type.strip().lower())
+        if featured is not None:
+            stmt = stmt.where(Product.is_featured == featured)
+        return stmt
+
+    def matching_public_product_ids(
+        self,
+        *,
+        category_slug: str | None = None,
+        shop_slug: str | None = None,
+        product_type: str | None = None,
+        min_price: int | None = None,
+        max_price: int | None = None,
+        in_stock_only: bool = False,
+        spec_filters: dict[str, str] | None = None,
+    ) -> set[int]:
+        stmt = (
+            select(Product.id)
+            .join(Shop, Product.shop_id == Shop.id)
+            .join(Category, Product.category_id == Category.id)
+        )
+        stmt = self._apply_public_filters(
+            stmt,
+            category_slug=category_slug,
+            shop_slug=shop_slug,
+            product_type=product_type,
+            min_price=min_price,
+            max_price=max_price,
+            in_stock_only=in_stock_only,
+            spec_filters=spec_filters,
+        )
+        return {int(pid) for pid in self.db.scalars(stmt).all()}
+
     def list_public_products(
         self,
         *,
         q: str | None = None,
         category_slug: str | None = None,
         shop_slug: str | None = None,
+        product_type: str | None = None,
         min_price: int | None = None,
         max_price: int | None = None,
         featured: bool | None = None,
         in_stock_only: bool = False,
+        spec_filters: dict[str, str] | None = None,
         sort: str = "relevant",
         page: int = 1,
         page_size: int = 20,
         product_ids_ordered: list[int] | None = None,
     ) -> tuple[list[Product], int]:
-        # Subquery for min active variant price and total stock
         var_subq = (
             select(
                 ProductVariant.product_id.label("pid"),
@@ -122,11 +262,6 @@ class CatalogRepository(Repository[
                 selectinload(Product.shop),
                 selectinload(Product.category),
             )
-            .where(
-                Product.status == "approved",
-                Product.is_archived == False,
-                Shop.status == "approved",
-            )
         )
 
         if product_ids_ordered is not None:
@@ -134,32 +269,23 @@ class CatalogRepository(Repository[
                 return [], 0
             stmt = stmt.where(Product.id.in_(product_ids_ordered))
 
-        if q and q.strip():
-            like_q = f"%{q.strip()}%"
-            stmt = stmt.where(
-                Product.name.ilike(like_q)
-                | Product.short_description.ilike(like_q)
-                | Product.brand.ilike(like_q)
-                | Category.name.ilike(like_q)
-            )
-        if category_slug:
-            stmt = stmt.where(Category.slug == category_slug)
-        if shop_slug:
-            stmt = stmt.where(Shop.slug == shop_slug)
-        if min_price is not None:
-            stmt = stmt.where(var_subq.c.max_price >= min_price)
-        if max_price is not None:
-            stmt = stmt.where(var_subq.c.min_price <= max_price)
-        if featured is not None:
-            stmt = stmt.where(Product.is_featured == featured)
-        if in_stock_only:
-            stmt = stmt.where(var_subq.c.total_stock > 0)
+        stmt = self._apply_public_filters(
+            stmt,
+            q=q,
+            category_slug=category_slug,
+            shop_slug=shop_slug,
+            product_type=product_type,
+            min_price=min_price,
+            max_price=max_price,
+            featured=featured,
+            in_stock_only=in_stock_only,
+            spec_filters=spec_filters,
+        )
 
         count_stmt = select(func.count()).select_from(stmt.subquery())
         total = int(self.db.scalar(count_stmt) or 0)
 
         if product_ids_ordered is not None and sort == "relevant":
-            # Fetch matching and sort in Python according to RRF order
             rows = list(self.db.scalars(stmt).all())
             order_map = {pid: idx for idx, pid in enumerate(product_ids_ordered)}
             rows.sort(key=lambda p: order_map.get(p.id, 999999))
@@ -200,15 +326,17 @@ class CatalogRepository(Repository[
                     selectinload(Product.images),
                     selectinload(Product.variants),
                     selectinload(Product.category),
+                    selectinload(Product.shop),
                 )
                 .where(Product.shop_id == shop_id)
                 .order_by(desc(Product.updated_at), desc(Product.id))
             ).all()
         )
 
-    def list_all_products_admin(self, status: str | None = None) -> list[Product]:
+    def list_all_products_admin(self, status: str | None = None, q: str | None = None) -> list[Product]:
         stmt = (
             select(Product)
+            .join(Shop, Product.shop_id == Shop.id)
             .options(
                 selectinload(Product.images),
                 selectinload(Product.variants),
@@ -219,12 +347,38 @@ class CatalogRepository(Repository[
         )
         if status:
             stmt = stmt.where(Product.status == status)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            stmt = stmt.where(or_(Product.name.ilike(like), Product.slug.ilike(like), Shop.name.ilike(like)))
         return list(self.db.scalars(stmt).all())
 
     def add_inventory_adjustment(self, adj: InventoryAdjustment) -> InventoryAdjustment:
         self.db.add(adj)
         self.db.flush()
         return adj
+
+    def add_price_history(self, rec: VariantPriceHistory) -> VariantPriceHistory:
+        self.db.add(rec)
+        self.db.flush()
+        return rec
+
+    def list_variant_price_history(self, variant_id: int) -> list[VariantPriceHistory]:
+        return list(
+            self.db.scalars(
+                select(VariantPriceHistory)
+                .where(VariantPriceHistory.variant_id == variant_id)
+                .order_by(desc(VariantPriceHistory.created_at), desc(VariantPriceHistory.id))
+            ).all()
+        )
+
+    def list_variant_inventory_history(self, variant_id: int) -> list[InventoryAdjustment]:
+        return list(
+            self.db.scalars(
+                select(InventoryAdjustment)
+                .where(InventoryAdjustment.variant_id == variant_id)
+                .order_by(desc(InventoryAdjustment.created_at), desc(InventoryAdjustment.id))
+            ).all()
+        )
 
     def list_index_products(self) -> list[Product]:
         return list(
@@ -270,7 +424,7 @@ class CatalogRepository(Repository[
     def release_reserved(self, variant_id: int, quantity: int):
         return self.db.execute(
             update(ProductVariant)
-            .where(ProductVariant.id == variant_id)
+            .where(ProductVariant.id == variant_id, ProductVariant.stock_reserved >= quantity)
             .values(
                 stock_available=ProductVariant.stock_available + quantity,
                 stock_reserved=ProductVariant.stock_reserved - quantity,

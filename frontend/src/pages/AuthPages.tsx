@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 
 import { apiRequest, ApiError } from '@/lib/api';
+import { IS_LOCAL_DEMO } from '@/lib/format';
 import { useAuth } from '@/hooks/useAuth';
 import type { AuthResponse } from '@/types/api';
 
@@ -22,7 +23,7 @@ function safeNext(search: string) {
 }
 
 function useLoginPage() {
-  const { setSession } = useAuth();
+  const { user, setSession } = useAuth();
   const navigate = useNavigate();
   const origin = useLocation();
   const next = safeNext(origin.search);
@@ -53,7 +54,7 @@ function useLoginPage() {
   };
   return {
     viewProps: {
-      origin, onSubmit, handleSubmit, register, errors, serverError, isSubmitting,
+      user, origin, onSubmit, handleSubmit, register, errors, serverError, isSubmitting,
       setValue,
     },
   };
@@ -63,7 +64,7 @@ type LoginPageProps = Extract<ReturnType<typeof useLoginPage>, { viewProps: obje
 
 export class LoginPage extends Component<LoginPageProps> {
   render() {
-    const { origin, onSubmit, handleSubmit, register, errors, serverError, isSubmitting, setValue } = this.props;
+    const { user, origin, onSubmit, handleSubmit, register, errors, serverError, isSubmitting, setValue } = this.props;
     return (
       <div className="bm-container px-4 py-10 flex justify-center">
         <div className="w-full max-w-md px-2 sm:px-8 space-y-6">
@@ -72,6 +73,17 @@ export class LoginPage extends Component<LoginPageProps> {
             <h1 className="text-2xl font-semibold tracking-tight text-bm-text">Đăng nhập Băng Market</h1>
             <p className="text-xs text-bm-text-muted mt-1">Mua sắm, theo dõi đơn hàng hoặc quản lý gian hàng</p>
           </div>
+          {user && (
+            <div className="rounded-xl bg-bm-bg-soft border border-bm-border px-3.5 py-2.5 text-xs text-bm-text flex flex-wrap items-center justify-between gap-2">
+              <span>Đang đăng nhập: <strong>{user.full_name}</strong> ({user.role === 'admin' ? 'Quản trị' : user.role === 'seller' ? 'Người bán' : 'Khách hàng'})</span>
+              <Link
+                to={user.role === 'admin' ? '/quan-tri' : user.role === 'seller' ? '/kenh-nguoi-ban' : '/'}
+                className="font-semibold text-bm-primary hover:underline"
+              >
+                Vào trang chính
+              </Link>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
             <div>
@@ -110,7 +122,7 @@ export class LoginPage extends Component<LoginPageProps> {
             </button>
           </form>
 
-          {import.meta.env.DEV && (
+          {IS_LOCAL_DEMO && (
           <div className="pt-3 border-t border-[#edf0f4]">
             <p className="text-[11px] font-semibold text-bm-text-muted mb-2">Dùng thử với vai trò</p>
             <div className="grid grid-cols-3 gap-2 text-[11px]">

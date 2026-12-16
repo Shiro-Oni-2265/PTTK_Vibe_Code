@@ -307,7 +307,9 @@ def test_payout_gating_and_return_restock_once_and_upload_validation(test_env):
                        files={"file": ("proof.png", buf.getvalue(), "image/png")},
                        headers={"X-CSRF-Token": csrf_c1}).json()["url"]
     assert TestClient(app).get(evidence).status_code == 401
-    assert c1.get(evidence).status_code == 200
+    proof = c1.get(evidence)
+    assert proof.status_code == 200
+    assert proof.headers["content-type"] == "image/png"
     assert s2.get(evidence).status_code == 403
     assert c1.get(evidence.replace("/api/v1/evidence/", "/static/uploads/returns/")).status_code == 404
 
@@ -337,6 +339,13 @@ def test_payout_gating_and_return_restock_once_and_upload_validation(test_env):
 
     # Payout STILL blocked within 7-day return window!
     assert adm.post(f"/api/v1/admin/orders/{oid}/payout", json={"note": "try2"}, headers={"X-CSRF-Token": csrf_adm}).status_code == 409
+
+    # A URL from a different owner or a missing image must not open a return.
+    for url in ["/api/v1/evidence/999/" + evidence.split("/")[-1], evidence.rsplit("/", 1)[0] + "/" + "0"*32 + ".png"]:
+        invalid = c1.post(f"/api/v1/orders/{oid}/return",
+                          json={"reason": "Sai ảnh minh chứng", "evidence_images": [url]},
+                          headers={"X-CSRF-Token": csrf_c1})
+        assert invalid.status_code == 422
 
     # Customer requests return -> Admin approves refund twice -> restocks ONCE
     r_ret = c1.post(f"/api/v1/orders/{oid}/return", json={"reason": "Sản phẩm không đúng mô tả", "evidence_images": [evidence]}, headers={"X-CSRF-Token": csrf_c1})

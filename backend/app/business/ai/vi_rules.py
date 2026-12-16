@@ -2,6 +2,7 @@ import re
 import unicodedata
 from typing import Any
 
+from app.business.domain.search import SearchIntent as DomainSearchIntent
 from app.business.dto.ai_search import SearchIntent
 
 
@@ -166,7 +167,7 @@ def rule_parse_intent(text: str, source: str = "rule_fallback", fallback_notice:
     if "da lat" in norm and "ao" in norm:
         q_norm = f"{q_norm} ao khoac giu am"
 
-    return SearchIntent(
+    dto = SearchIntent(
         normalized_query=q_norm.strip() or text.strip(),
         category_slug=cat_slug,
         attributes=attrs,
@@ -176,6 +177,20 @@ def rule_parse_intent(text: str, source: str = "rule_fallback", fallback_notice:
         source=source,
         fallback_notice=fallback_notice,
     )
+    if source != "keyword":
+        dom = DomainSearchIntent(
+            normalized_query=dto.normalized_query,
+            category_slug=dto.category_slug,
+            attributes=dict(dto.attributes),
+            min_price=dto.min_price,
+            max_price=dto.max_price,
+            exclude_terms=list(dto.exclude_terms),
+            source=dto.source,
+            fallback_notice=dto.fallback_notice,
+        )
+        if dom.requires_clarification():
+            dto.clarification_needed = "Bạn muốn tìm loại sản phẩm cụ thể nào (ví dụ: áo khoác, tai nghe, laptop, sách)?"
+    return dto
 
 
 def build_intent_chips(intent: SearchIntent) -> list[dict[str, Any]]:

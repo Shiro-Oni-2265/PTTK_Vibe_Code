@@ -34,8 +34,12 @@ def get_current_session(
     x_csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
 ) -> tuple[User, SessionRecord]:
     # Serialize read-modify-write operations before reading mutable order or stock state.
-    if (request.method in MUTATING_METHODS and bm_session
-            and request.url.path not in {"/api/v1/checkout", "/api/v1/uploads/image"}):
+    if (
+        request.method in MUTATING_METHODS
+        and bm_session
+        and request.url.path not in {"/api/v1/checkout", "/api/v1/checkout/quote", "/api/v1/uploads/image"}
+        and not request.url.path.endswith("/repurchase-preview")
+    ):
         begin_write(db)
     resolved = _resolve_session(db, bm_session)
     if not resolved:
@@ -55,7 +59,7 @@ def get_current_user(
 
 def require_roles(*roles: str):
     def _checker(user: User = Depends(get_current_user)) -> User:
-        if user.role not in roles:
+        if not AuthService.can_access(user, *roles):
             raise ForbiddenError("Tài khoản của bạn không có quyền truy cập chức năng này.")
         return user
 

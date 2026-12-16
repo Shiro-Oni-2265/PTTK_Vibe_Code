@@ -24,6 +24,8 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
 
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [pendingClarification, setPendingClarification] = useState<SearchInterpretResponse | null>(null);
+  const [followUpText, setFollowUpText] = useState('');
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -36,7 +38,6 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
   const { data: caps } = useQuery({
     queryKey: ['search', 'capabilities'],
     queryFn: () => apiRequest<AICapabilities>('/api/v1/search/capabilities'),
-    enabled: mode === 'voice',
     staleTime: 60_000,
   });
 
@@ -155,34 +156,52 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
     setImagePreview(URL.createObjectURL(file));
   };
 
+  const navigateWithResult = (res: SearchInterpretResponse, rawQuery: string) => {
+    const params = new URLSearchParams();
+    if (res.intent.normalized_query) params.set('q', res.intent.normalized_query);
+    if (res.intent.category_slug) params.set('category', res.intent.category_slug);
+    if (res.intent.min_price) params.set('min_price', String(res.intent.min_price));
+    if (res.intent.max_price) params.set('max_price', String(res.intent.max_price));
+
+    onClose();
+    navigate(`/tim-kiem?${params.toString()}`, {
+      state: { aiInterpret: res, rawQuery },
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!text.trim() && (mode !== 'image' || !imageFile)) {
-      setError('Vui lòng ghi âm/nhập mô tả hoặc tải lên một ảnh sản phẩm.');
+    const activeInput = pendingClarification ? followUpText.trim() : text.trim();
+    if (!activeInput && (mode !== 'image' || !imageFile)) {
+      setError(
+        pendingClarification
+          ? 'Vui lòng nhập thêm thông tin làm rõ để AI tiếp tục tìm kiếm.'
+          : 'Vui lòng ghi âm/nhập mô tả hoặc tải lên một ảnh sản phẩm.'
+      );
       return;
     }
     setInterpreting(true);
     try {
       const fd = new FormData();
-      if (text.trim()) fd.append('text', text.trim());
+      if (activeInput) fd.append('text', activeInput);
       if (mode === 'image' && imageFile) fd.append('image', imageFile);
+      if (pendingClarification) {
+        fd.append('previous_intent', JSON.stringify(pendingClarification.intent));
+      }
 
       const res = await apiRequest<SearchInterpretResponse>('/api/v1/search/interpret', {
         method: 'POST',
         body: fd, signal: controller.current?.signal,
       });
 
-      const params = new URLSearchParams();
-      if (res.intent.normalized_query) params.set('q', res.intent.normalized_query);
-      if (res.intent.category_slug) params.set('category', res.intent.category_slug);
-      if (res.intent.min_price) params.set('min_price', String(res.intent.min_price));
-      if (res.intent.max_price) params.set('max_price', String(res.intent.max_price));
+      if (res.requires_clarification || Boolean(res.intent.clarification_needed)) {
+        setPendingClarification(res);
+        setFollowUpText('');
+        return;
+      }
 
-      onClose();
-      navigate(`/tim-kiem?${params.toString()}`, {
-        state: { aiInterpret: res, rawQuery: text.trim() },
-      });
+      navigateWithResult(res, pendingClarification ? `${text.trim()} ${activeInput}`.trim() : activeInput);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Không thể phân tích tìm kiếm AI lúc này.');
     } finally {
@@ -272,7 +291,9 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
                 Ví dụ “áo khoác đi Đà Lạt dưới 500 nghìn”
               </p>
               <p className="mt-3 text-xs text-bm-text-muted">
-                {caps?.gemini_stt_ready === false
+                {caps?.message
+                  ? caps.message
+                  : caps?.gemini_stt_ready === false
                   ? 'Whisper xử lý giọng nói trên máy chủ của Băng Market.'
                   : 'Khi dừng ghi âm, bản ghi có thể được gửi đến Google Gemini để chuyển thành chữ.'}
               </p>
@@ -288,6 +309,11 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
               }}
               className="rounded-xl border-2 border-dashed border-[#c0d0ee] bg-bm-bg p-4 text-center"
             >
+              {caps && !caps.vision_ai_ready && (
+                <p className="mb-3 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+                  {caps.message || 'Phân tích hình ảnh cục bộ hiện chưa bật — hệ thống sẽ dùng mô tả từ khóa nếu bạn nhập thêm.'}
+                </p>
+              )}
               {imagePreview ? (
                 <div className="relative inline-block">
                   <img
@@ -345,7 +371,10 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
             <textarea
               id="intent-text" rows={2} maxLength={1000}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (pendingClarification) setPendingClarification(null);
+              }}
               placeholder={
                 mode === 'image'
                   ? 'Ví dụ: kiểu túi này nhưng màu đen, dưới 300k'
@@ -354,6 +383,45 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
               className="w-full rounded-xl border border-bm-border px-3.5 py-2.5 text-sm focus:border-bm-primary focus:outline-none"
             />
           </div>
+
+          {pendingClarification && (
+            <div className="rounded-xl border border-bm-primary/40 bg-bm-bg-soft p-3.5 space-y-2.5 text-xs">
+              <p className="font-semibold text-bm-primary">
+                AI cần làm rõ thêm: {pendingClarification.intent.clarification_needed || 'Bạn muốn tìm nhóm sản phẩm hoặc ngân sách cụ thể nào?'}
+              </p>
+              {pendingClarification.chips.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {pendingClarification.chips.map((c) => (
+                    <span key={c.key} className="px-2 py-0.5 rounded-full bg-white border border-bm-border text-[11px] font-medium text-bm-text">
+                      {c.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div>
+                <label htmlFor="clarify-followup" className="block font-semibold text-bm-text mb-1">
+                  Bổ sung thông tin (giữ nguyên ngữ cảnh đã nhập)
+                </label>
+                <input
+                  id="clarify-followup"
+                  type="text"
+                  value={followUpText}
+                  onChange={(e) => setFollowUpText(e.target.value)}
+                  placeholder="Ví dụ: áo khoác nam màu đen dưới 500k"
+                  className="w-full rounded-lg border border-bm-border bg-white px-3 py-2 text-sm focus:border-bm-primary focus:outline-none"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => navigateWithResult(pendingClarification, text.trim())}
+                  className="text-xs font-semibold text-bm-primary hover:underline cursor-pointer"
+                >
+                  Bỏ qua và xem kết quả hiện tại →
+                </button>
+              </div>
+            </div>
+          )}
 
           {error && (
             <div className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-bm-sale">
@@ -375,7 +443,11 @@ export function AISearchModal({ initialMode, initialText = '', onClose }: AISear
               className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold bm-btn-primary disabled:opacity-60 cursor-pointer"
             >
               {interpreting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-              {interpreting ? 'AI đang phân tích...' : 'Tìm với AI'}
+              {interpreting
+                ? 'AI đang phân tích...'
+                : pendingClarification
+                ? 'Cập nhật & Tiếp tục tìm'
+                : 'Tìm với AI'}
             </button>
           </div>
         </form>

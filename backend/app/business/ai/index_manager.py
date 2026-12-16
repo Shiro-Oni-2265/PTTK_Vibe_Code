@@ -132,8 +132,10 @@ class HybridSearchIndex:
             if v.is_active:
                 var_parts.append(f"{v.name} {v.attributes_json}")
         cat_name = p.category.name if p.category else ""
+        ptype = getattr(p, "product_type", "general") or "general"
         return (
-            f"{p.name}. Thương hiệu: {p.brand}. Danh mục: {cat_name}. "
+            f"{p.name}. Thương hiệu: {p.brand}. Danh mục: {cat_name}. Loại: {ptype}. "
+            f"Thông số: {p.specs_json}. "
             f"{p.short_description}. {p.description[:350]}. "
             f"Phân loại: {' ; '.join(var_parts)}"
         )
@@ -234,11 +236,14 @@ class HybridSearchIndex:
         query: str,
         *,
         exclude_terms: list[str] | None = None,
+        candidate_ids: set[int] | None = None,
         top_k: int = 60,
         use_embeddings: bool = True,
     ) -> tuple[list[int], str]:
         self.ensure_loaded(db)
         if not self.docs or not query.strip():
+            return [], "sql_filter"
+        if candidate_ids is not None and not candidate_ids:
             return [], "sql_filter"
 
         q_tokens = _tokenize(query, drop_stopwords=True)
@@ -313,6 +318,8 @@ class HybridSearchIndex:
         has_strong_title_hits = len(title_rank) > 0
 
         for idx in candidate_indices:
+            if candidate_ids is not None and self.docs[idx]["product_id"] not in candidate_ids:
+                continue
             doc_norm = self.docs[idx].get("text_norm") or strip_accents(self.docs[idx]["text"])
             if any(ex in doc_norm for ex in ex_norm):
                 continue

@@ -17,8 +17,10 @@ backend/static/uploads/
 
 # Env & test artifacts
 .env
+.vscode/
 backend/.pytest_cache/
 frontend/test-results/
 frontend/playwright-report/
 __pycache__/
 *.pyc
+*.vpp.bak*

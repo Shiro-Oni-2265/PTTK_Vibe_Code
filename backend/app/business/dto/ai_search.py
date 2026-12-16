@@ -20,6 +20,7 @@ class SearchIntent(BaseModel):
 class SearchInterpretResponse(BaseModel):
     intent: SearchIntent
     chips: list[dict[str, Any]] = Field(default_factory=list)
+    requires_clarification: bool = False
     latency_ms: int = 0
 
 
@@ -27,9 +28,11 @@ class SearchExecuteRequest(BaseModel):
     intent: SearchIntent
     category_slug: str | None = None
     shop_slug: str | None = None
+    product_type: str | None = None
     min_price: int | None = None
     max_price: int | None = None
     in_stock_only: bool = False
+    spec_filters: dict[str, str] = Field(default_factory=dict)
     sort: str = "relevant"
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=60)
@@ -43,6 +46,7 @@ class SearchExecuteResponse(BaseModel):
     total_pages: int
     applied_intent: SearchIntent
     chips: list[dict[str, Any]] = Field(default_factory=list)
+    requires_clarification: bool = False
     retrieval_mode: str = "hybrid_rrf"  # hybrid_rrf | bm25_fallback | sql_filter
 
 

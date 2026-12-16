@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, Query
+from datetime import datetime
+from fastapi import APIRouter, Body, Depends, Query
 
 from app.business.dto.catalog import ProductDetailOut, ShopOut
 from app.business.dto.commerce import (
@@ -8,6 +9,8 @@ from app.business.dto.commerce import (
     AdminReturnResolveRequest,
     AdminShipmentSimulateRequest,
     OrderOut,
+    RefundOut,
+    RefundRetryRequest,
     ReturnRequestOut,
     SupportTicketOut,
     SupportTicketResolveRequest,
@@ -17,6 +20,7 @@ from app.business.services.admin_service import AdminService
 from app.business.services.payment_service import PaymentService
 from app.business.services.return_service import ReturnService
 from app.business.services.settlement_service import SettlementService
+from app.business.services.support_service import to_ticket_out
 from app.presentation.dependencies import User, provide, require_roles
 
 
@@ -30,16 +34,17 @@ class AdminController:
         admin: User = Depends(require_roles("admin")),
         service: AdminService = Depends(provide(AdminService)),
     ):
-        return service.get_reports()
+        return service.get_reports(admin)
 
     @staticmethod
     @router.get("/shops", response_model=list[ShopOut])
     def admin_list_shops(
         status: str | None = Query(default=None),
+        q: str | None = Query(default=None),
         admin: User = Depends(require_roles("admin")),
         service: AdminPortalService = Depends(provide(AdminPortalService)),
     ):
-        return service.admin_list_shops(status)
+        return service.admin_list_shops(status, q=q)
 
     @staticmethod
     @router.post("/shops/{shop_id}/moderate", response_model=ShopOut)
@@ -55,10 +60,11 @@ class AdminController:
     @router.get("/products", response_model=list[ProductDetailOut])
     def admin_list_products(
         status: str | None = Query(default=None),
+        q: str | None = Query(default=None),
         admin: User = Depends(require_roles("admin")),
         service: AdminPortalService = Depends(provide(AdminPortalService)),
     ):
-        return service.admin_list_products(status)
+        return service.admin_list_products(status, q=q)
 
     @staticmethod
     @router.post("/products/{product_id}/moderate", response_model=ProductDetailOut)
@@ -75,10 +81,19 @@ class AdminController:
     def admin_list_orders(
         order_status: str | None = Query(default=None),
         payment_status: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        date_from: str | None = Query(default=None),
+        date_to: str | None = Query(default=None),
         admin: User = Depends(require_roles("admin")),
         service: AdminPortalService = Depends(provide(AdminPortalService)),
     ):
-        return service.admin_list_orders(order_status, payment_status)
+        return service.admin_list_orders(
+            order_status,
+            payment_status,
+            q=q,
+            date_from=date_from,
+            date_to=date_to,
+        )
 
     @staticmethod
     @router.post("/orders/{order_id}/simulate-shipment", response_model=OrderOut)
@@ -94,10 +109,11 @@ class AdminController:
     @router.get("/returns", response_model=list[ReturnRequestOut])
     def admin_list_returns(
         status: str | None = Query(default=None),
+        q: str | None = Query(default=None),
         admin: User = Depends(require_roles("admin")),
         service: AdminPortalService = Depends(provide(AdminPortalService)),
     ):
-        return service.admin_list_returns(status)
+        return service.admin_list_returns(status, q=q)
 
     @staticmethod
     @router.post("/returns/{return_id}/resolve", response_model=ReturnRequestOut)
@@ -112,18 +128,21 @@ class AdminController:
     @staticmethod
     @router.get("/settlements")
     def admin_list_settlements(
+        q: str | None = Query(default=None),
         admin: User = Depends(require_roles("admin")),
         service: AdminPortalService = Depends(provide(AdminPortalService)),
     ):
-        return service.admin_list_settlements()
+        return service.admin_list_settlements(q=q)
 
     @staticmethod
     @router.get("/tickets", response_model=list[SupportTicketOut])
     def admin_list_tickets(
+        status: str | None = Query(default=None),
+        q: str | None = Query(default=None),
         admin: User = Depends(require_roles("admin")),
         service: AdminPortalService = Depends(provide(AdminPortalService)),
     ):
-        return service.admin_list_tickets()
+        return service.admin_list_tickets(status=status, q=q)
 
     @staticmethod
     @router.post("/tickets/{ticket_id}/resolve", response_model=SupportTicketOut)
@@ -133,29 +152,19 @@ class AdminController:
         admin: User = Depends(require_roles("admin")),
         service: AdminService = Depends(provide(AdminService)),
     ):
-        t = service.resolve_ticket(admin, ticket_id, payload)
-        return SupportTicketOut(
-            id=t.id,
-            user_id=t.user_id,
-            user_name=t.user.full_name if t.user else None,
-            order_id=t.order_id,
-            subject=t.subject,
-            category=t.category,
-            message=t.message,
-            status=t.status,
-            admin_reply=t.admin_reply,
-            created_at=t.created_at,
-            updated_at=t.updated_at,
-        )
+        return to_ticket_out(service.resolve_ticket(admin, ticket_id, payload))
 
     @staticmethod
     @router.get("/audit-logs")
     def admin_audit_logs(
         limit: int = Query(default=100, ge=1, le=500),
+        q: str | None = Query(default=None),
+        entity_type: str | None = Query(default=None),
+        entity_id: str | None = Query(default=None),
         admin: User = Depends(require_roles("admin")),
         service: AdminPortalService = Depends(provide(AdminPortalService)),
     ):
-        return service.admin_audit_logs(limit)
+        return service.admin_audit_logs(limit, q=q, entity_type=entity_type, entity_id=entity_id)
 
 
 class PaymentController:
@@ -196,3 +205,23 @@ class PaymentController:
             "net_payout_amount": s.net_payout_amount,
             "settled_at": s.settled_at,
         }
+
+    @staticmethod
+    @router.get("/refunds", response_model=list[RefundOut])
+    def admin_list_refunds(
+        status: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        admin: User = Depends(require_roles("admin")),
+        service: AdminPortalService = Depends(provide(AdminPortalService)),
+    ):
+        return service.admin_list_refunds(status=status, q=q)
+
+    @staticmethod
+    @router.post("/refunds/{refund_id}/retry", response_model=RefundOut)
+    def admin_retry_refund(
+        refund_id: int,
+        payload: RefundRetryRequest = Body(default=RefundRetryRequest()),
+        admin: User = Depends(require_roles("admin")),
+        service: PaymentService = Depends(provide(PaymentService)),
+    ):
+        return service.retry_refund(admin, refund_id, payload)

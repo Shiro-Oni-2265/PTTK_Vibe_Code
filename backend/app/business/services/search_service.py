@@ -1,10 +1,14 @@
-from fastapi import UploadFile
+from dataclasses import asdict
+import json
+from typing import BinaryIO, Protocol
+
 from sqlalchemy.orm import Session
 
 from app.business.ai.index_manager import hybrid_index
 from app.business.ai.llama_client import LlamaVLClient, is_gemini_interpret_configured
 from app.business.ai.stt_service import is_gemini_stt_configured, is_whisper_available, transcribe_audio_bytes
 from app.business.ai.vi_rules import build_intent_chips, rule_parse_intent
+from app.business.domain.search import SearchFilter, SearchResult, VoiceTranscript
 from app.business.dto.ai_search import (
     AICapabilitiesResponse,
     SearchExecuteRequest,
@@ -13,11 +17,23 @@ from app.business.dto.ai_search import (
     SearchInterpretResponse,
     TranscribeResponse,
 )
+from app.business.mappers import SearchIntentMapper
 from app.business.services.catalog_service import CatalogService
 from app.core.config import settings
+from app.core.exceptions import ValidationAppError
+from app.core.spec_matcher import canonical_spec_key
+from app.data.repositories.catalog_repo import CatalogRepository
 
 
 _llama_client = LlamaVLClient()
+
+
+class SearchUpload(Protocol):
+    file: BinaryIO
+    filename: str | None
+
+    @property
+    def content_type(self) -> str | None: ...
 
 
 class SearchService:
@@ -59,87 +75,107 @@ class SearchService:
             message=msg,
         )
 
-    def keyword_search(self, q: str | None, category: str | None, shop: str | None, min_price: int | None, max_price: int | None, in_stock_only: bool, sort: str, page: int, page_size: int):
+    def keyword_search(
+        self,
+        q: str | None,
+        category: str | None,
+        shop: str | None,
+        min_price: int | None,
+        max_price: int | None,
+        in_stock_only: bool,
+        sort: str,
+        page: int,
+        page_size: int,
+        product_type: str | None = None,
+        spec_filters: dict[str, str] | None = None,
+    ):
         intent = rule_parse_intent(q, source="keyword") if (q and q.strip()) else SearchIntent(source="keyword")
-        # UI filters ALWAYS override intent; inferred category stays as a chip, not a hard SQL drop
-        eff_cat = category
-        eff_min = min_price if min_price is not None else intent.min_price
-        eff_max = max_price if max_price is not None else intent.max_price
-
-        applied_intent = intent.model_copy(
-            update={"category_slug": eff_cat, "min_price": eff_min, "max_price": eff_max}
-        )
-
-        ids_ordered = None
-        mode = "sql_filter"
-        search_query = applied_intent.normalized_query.strip()
-        if search_query:
-            ids_ordered, mode = hybrid_index.search_rrf(
-                self.db,
-                search_query,
-                exclude_terms=applied_intent.exclude_terms,
-                top_k=80,
-            )
-
-        res = CatalogService(self.db).list_public_products(
-            category_slug=eff_cat,
+        filters = SearchFilter(
+            category_slug=category,
             shop_slug=shop,
-            min_price=eff_min,
-            max_price=eff_max,
+            product_type=product_type,
+            min_price=min_price,
+            max_price=max_price,
             in_stock_only=in_stock_only,
+            spec_filters=spec_filters,
             sort=sort,
-            page=page,
-            page_size=page_size,
-            product_ids_ordered=ids_ordered,
         )
-        return SearchExecuteResponse(
-            items=res.items,
-            total=res.total,
-            page=res.page,
-            page_size=res.page_size,
-            total_pages=res.total_pages,
-            applied_intent=applied_intent,
-            chips=build_intent_chips(applied_intent),
-            retrieval_mode=mode,
-        )
+        return self._search(intent, filters, intent.normalized_query.strip(), page, page_size)
 
     @staticmethod
-    def transcribe_voice(audio: UploadFile):
+    def transcribe_voice(audio: SearchUpload):
         raw = audio.file.read(10 * 1024 * 1024 + 1)
         transcript, duration, latency_ms, provider, fallback_notice = transcribe_audio_bytes(
             raw,
             filename=audio.filename or "audio.webm",
             content_type=audio.content_type,
         )
-        return TranscribeResponse(
+        voice = VoiceTranscript(
             transcript=transcript,
-            language="vi",
             duration_seconds=duration,
-            latency_ms=latency_ms,
             provider=provider,
             fallback_notice=fallback_notice,
         )
+        normalized_transcript = voice.normalized_text()
+        payload = asdict(voice)
+        payload["transcript"] = normalized_transcript
+        return TranscribeResponse(**payload, latency_ms=latency_ms)
 
     @staticmethod
-    def interpret_search(text: str | None, image: UploadFile | None):
+    def interpret_search(
+        text: str | None,
+        image: SearchUpload | None,
+        previous_intent: str | None = None,
+    ):
+        clean_text = VoiceTranscript(transcript=text or "", duration_seconds=0.0, provider="text").normalized_text() if text else None
         img_bytes = image.file.read(settings.max_upload_bytes + 1) if image is not None else None
-        intent, latency_ms = _llama_client.interpret(text=text, image_bytes=img_bytes)
+        intent_dto, latency_ms = _llama_client.interpret(text=clean_text, image_bytes=img_bytes)
+        intent_dom = SearchIntentMapper.to_domain(intent_dto)
+
+        if previous_intent and previous_intent.strip():
+            try:
+                prev_raw = json.loads(previous_intent)
+                prev_dto = SearchIntent.model_validate(prev_raw)
+                prev_dom = SearchIntentMapper.to_domain(prev_dto)
+                intent_dom = prev_dom.merge_follow_up(intent_dom)
+            except Exception:
+                raise ValidationAppError("Ngữ cảnh tìm kiếm trước đó không hợp lệ.")
+
+        needs_clarification = intent_dom.requires_clarification()
+        if needs_clarification and not intent_dom.clarification_needed:
+            intent_dom.clarification_needed = "Bạn muốn tìm loại sản phẩm cụ thể nào (ví dụ: áo khoác, tai nghe, laptop, sách)?"
+        final_dto = SearchIntentMapper.to_dto(intent_dom)
         return SearchInterpretResponse(
-            intent=intent,
-            chips=build_intent_chips(intent),
+            intent=final_dto,
+            chips=build_intent_chips(final_dto),
+            requires_clarification=needs_clarification,
             latency_ms=latency_ms,
         )
 
     def execute_search(self, payload: SearchExecuteRequest):
         intent = payload.intent
-        # UI filters are the final hard constraint (never relaxed on 0 results).
-        # AI-inferred category_slug is surfaced as a chip for the user, not a hard SQL drop
-        # so cross-category products (e.g. laptop backpack in travel vs fashion) are never lost.
-        eff_cat = payload.category_slug
-        eff_min = payload.min_price if payload.min_price is not None else intent.min_price
-        eff_max = payload.max_price if payload.max_price is not None else intent.max_price
+        merged_specs: dict[str, str] = {}
+        for ak, av in (intent.attributes or {}).items():
+            if av and str(av).strip():
+                canon, _ = canonical_spec_key(ak)
+                if canon in ("ram", "storage", "size", "isbn", "os", "connection_type", "author", "material"):
+                    merged_specs[canon] = str(av).strip()
+        for fk, fv in (payload.spec_filters or {}).items():
+            if fv and str(fv).strip():
+                canon, _ = canonical_spec_key(fk)
+                merged_specs[canon if canon != "text" else fk] = str(fv).strip()
 
-        # Compose retrieval query from normalized_query + confirmed attributes + image_description
+        filters = SearchFilter(
+            category_slug=payload.category_slug or intent.category_slug,
+            shop_slug=payload.shop_slug,
+            product_type=payload.product_type,
+            min_price=payload.min_price,
+            max_price=payload.max_price,
+            in_stock_only=payload.in_stock_only,
+            spec_filters=merged_specs or None,
+            sort=payload.sort,
+        )
+
         parts = [intent.normalized_query]
         for v in intent.attributes.values():
             if v and v.lower() not in intent.normalized_query.lower():
@@ -148,37 +184,57 @@ class SearchService:
             parts.append(intent.image_description)
         retrieval_query = " ".join(p.strip() for p in parts if p and p.strip()).strip()
 
+        return self._search(intent, filters, retrieval_query, payload.page, payload.page_size)
+
+    def _search(
+        self, intent: SearchIntent, filters: SearchFilter, retrieval_query: str, page: int, page_size: int
+    ) -> SearchExecuteResponse:
+        filters = filters.with_price_defaults(intent.min_price, intent.max_price)
+        criteria = filters.matching_criteria()
         ids_ordered = None
         mode = "sql_filter"
         if retrieval_query:
+            # Filter candidates before the index truncates its ranking.
+            candidate_ids = CatalogRepository(self.db).matching_public_product_ids(**criteria)
             ids_ordered, mode = hybrid_index.search_rrf(
                 self.db,
                 retrieval_query,
                 exclude_terms=intent.exclude_terms,
+                candidate_ids=candidate_ids,
                 top_k=80,
             )
 
-        res = CatalogService(self.db).list_public_products(
-            category_slug=eff_cat,
-            shop_slug=payload.shop_slug,
-            min_price=eff_min,
-            max_price=eff_max,
-            in_stock_only=payload.in_stock_only,
-            sort=payload.sort,
-            page=payload.page,
-            page_size=payload.page_size,
+        products = CatalogService(self.db).list_public_products(
+            **criteria,
+            sort=filters.sort,
+            page=page,
+            page_size=page_size,
             product_ids_ordered=ids_ordered,
         )
-        applied = intent.model_copy(
-            update={"category_slug": eff_cat, "min_price": eff_min, "max_price": eff_max}
+        applied = intent.model_copy(update={
+            "category_slug": filters.category_slug,
+            "min_price": filters.min_price,
+            "max_price": filters.max_price,
+        })
+        applied_dom = SearchIntentMapper.to_domain(applied)
+        needs_clarification = applied_dom.requires_clarification()
+        result = SearchResult(
+            items=products.items,
+            total=products.total,
+            page=products.page,
+            page_size=products.page_size,
+            applied_intent=applied,
+            applied_filters=filters,
+            retrieval_mode=mode,
         )
         return SearchExecuteResponse(
-            items=res.items,
-            total=res.total,
-            page=res.page,
-            page_size=res.page_size,
-            total_pages=res.total_pages,
-            applied_intent=applied,
-            chips=build_intent_chips(applied),
-            retrieval_mode=mode,
+            items=result.items,
+            total=result.total,
+            page=result.page,
+            page_size=result.page_size,
+            total_pages=result.total_pages,
+            applied_intent=result.applied_intent,
+            chips=build_intent_chips(result.applied_intent),
+            requires_clarification=needs_clarification,
+            retrieval_mode=result.retrieval_mode,
         )

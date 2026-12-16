@@ -8,6 +8,7 @@ from app.business.dto.ai_search import (
     TranscribeResponse,
 )
 from app.business.services.search_service import SearchService
+from app.presentation.controllers.catalog import _collect_spec_filters
 from app.presentation.dependencies import provide
 
 
@@ -26,15 +27,48 @@ class SearchController:
         q: str | None = Query(default=None),
         category: str | None = Query(default=None),
         shop: str | None = Query(default=None),
+        product_type: str | None = Query(default=None),
         min_price: int | None = Query(default=None, ge=0),
         max_price: int | None = Query(default=None, ge=0),
         in_stock_only: bool = Query(default=False),
+        attrs: str | None = Query(default=None),
+        spec_size: str | None = Query(default=None),
+        spec_color: str | None = Query(default=None),
+        spec_ram: str | None = Query(default=None),
+        spec_storage: str | None = Query(default=None),
+        spec_os: str | None = Query(default=None),
+        spec_connection_type: str | None = Query(default=None),
+        spec_author: str | None = Query(default=None),
+        spec_isbn: str | None = Query(default=None),
         sort: str = Query(default="relevant"),
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=20, ge=1, le=60),
         service: SearchService = Depends(provide(SearchService)),
     ):
-        return service.keyword_search(q, category, shop, min_price, max_price, in_stock_only, sort, page, page_size)
+        spec_filters = _collect_spec_filters(
+            attrs=attrs,
+            size=spec_size,
+            color=spec_color,
+            ram=spec_ram,
+            storage=spec_storage,
+            os=spec_os,
+            connection_type=spec_connection_type,
+            author=spec_author,
+            isbn=spec_isbn,
+        )
+        return service.keyword_search(
+            q,
+            category,
+            shop,
+            min_price,
+            max_price,
+            in_stock_only,
+            sort,
+            page,
+            page_size,
+            product_type=product_type,
+            spec_filters=spec_filters,
+        )
 
     @staticmethod
     @router.post("/transcribe", response_model=TranscribeResponse)
@@ -46,8 +80,9 @@ class SearchController:
     def interpret_search(
         text: str | None = Form(default=None, max_length=1000),
         image: UploadFile | None = File(default=None),
+        previous_intent: str | None = Form(default=None, max_length=4000),
     ):
-        return SearchService.interpret_search(text, image)
+        return SearchService.interpret_search(text, image, previous_intent=previous_intent)
 
     @staticmethod
     @router.post("", response_model=SearchExecuteResponse)

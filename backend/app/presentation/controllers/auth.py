@@ -5,6 +5,7 @@ from app.business.dto.auth import (
     AddressOut,
     AddressUpdateRequest,
     AuthResponse,
+    ChangePasswordRequest,
     LoginRequest,
     ProfileUpdateRequest,
     RegisterRequest,
@@ -83,13 +84,16 @@ class AuthController:
         if not resolved:
             return {"user": None, "csrf_token": None}
         user, rec = resolved
-        return {"user": to_user_out(user), "csrf_token": rec.csrf_token}
+        return {"user": to_user_out(user, db=service.db), "csrf_token": rec.csrf_token}
 
     @staticmethod
     @router.get("/auth/me", response_model=AuthResponse)
-    def me(pair: tuple[User, SessionRecord] = Depends(get_current_session)):
+    def me(
+        pair: tuple[User, SessionRecord] = Depends(get_current_session),
+        service: AuthService = Depends(provide(AuthService)),
+    ):
         user, rec = pair
-        return AuthResponse(user=to_user_out(user), csrf_token=rec.csrf_token)
+        return AuthResponse(user=service.get_me(user), csrf_token=rec.csrf_token)
 
     @staticmethod
     @router.put("/auth/profile", response_model=UserOut)
@@ -99,6 +103,22 @@ class AuthController:
         service: AuthService = Depends(provide(AuthService)),
     ):
         return service.update_profile(user, payload)
+
+    @staticmethod
+    @router.post("/auth/change-password")
+    def change_password(
+        payload: ChangePasswordRequest,
+        pair: tuple[User, SessionRecord] = Depends(get_current_session),
+        service: AuthService = Depends(provide(AuthService)),
+    ):
+        user, rec = pair
+        service.change_password(
+            user,
+            payload.current_password,
+            payload.new_password,
+            keep_session_id=rec.id,
+        )
+        return {"ok": True}
 
     @staticmethod
     @router.get("/addresses", response_model=list[AddressOut])

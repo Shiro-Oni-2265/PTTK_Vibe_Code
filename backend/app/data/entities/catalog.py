@@ -10,14 +10,20 @@ class Category(Base):
     __tablename__ = "categories"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    parent_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("categories.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     slug: Mapped[str] = mapped_column(String(120), unique=True, index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     icon_name: Mapped[str] = mapped_column(String(50), nullable=False, default="Package")
     image_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    default_product_type: Mapped[str] = mapped_column(String(40), nullable=False, default="general")
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
+    parent: Mapped["Category | None"] = relationship("Category", remote_side="Category.id", back_populates="children")
+    children: Mapped[list["Category"]] = relationship("Category", back_populates="parent")
     products: Mapped[list["Product"]] = relationship("Product", back_populates="category")
 
 
@@ -34,6 +40,7 @@ class Shop(Base):
     city: Mapped[str] = mapped_column(String(100), nullable=False, default="TP. Hồ Chí Minh")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    suspended_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     approved_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -51,6 +58,7 @@ class Product(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     shop_id: Mapped[int] = mapped_column(Integer, ForeignKey("shops.id", ondelete="RESTRICT"), nullable=False, index=True)
     category_id: Mapped[int] = mapped_column(Integer, ForeignKey("categories.id", ondelete="RESTRICT"), nullable=False, index=True)
+    product_type: Mapped[str] = mapped_column(String(40), nullable=False, default="general", index=True)
     slug: Mapped[str] = mapped_column(String(180), unique=True, index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     brand: Mapped[str] = mapped_column(String(100), nullable=False, default="Không thương hiệu")
@@ -59,6 +67,7 @@ class Product(Base):
     specs_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_featured: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -127,4 +136,19 @@ class InventoryAdjustment(Base):
     reason: Mapped[str] = mapped_column(String(255), nullable=False)
     reference_type: Mapped[str] = mapped_column(String(40), nullable=False, default="manual")
     reference_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class VariantPriceHistory(Base):
+    __tablename__ = "variant_price_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    variant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("product_variants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    actor_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    old_price: Mapped[int] = mapped_column(Integer, nullable=False)
+    new_price: Mapped[int] = mapped_column(Integer, nullable=False)
+    old_original_price: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    new_original_price: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

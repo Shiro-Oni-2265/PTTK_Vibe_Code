@@ -17,6 +17,17 @@ export interface User {
   shop_id?: number | null;
   shop_status?: string | null;
   shop_name?: string | null;
+  active_listing_count?: number | null;
+  pending_order_count?: number | null;
+  approved_shop_count?: number | null;
+  approved_product_count?: number | null;
+  resolved_ticket_count?: number | null;
+  processed_refund_count?: number | null;
+  settlement_count?: number | null;
+  customer_tier?: 'new' | 'regular' | 'vip' | string;
+  customer_tier_label?: string;
+  net_valid_spend_365d?: number;
+  vip_threshold?: number;
 }
 
 export interface AuthResponse {
@@ -38,12 +49,27 @@ export interface Address {
 
 export interface Category {
   id: number;
+  parent_id?: number | null;
   slug: string;
   name: string;
   description: string | null;
   icon_name: string;
   image_url: string | null;
+  default_product_type?: string;
   sort_order: number;
+}
+
+export interface ProductTypeFieldSchema {
+  key: string;
+  label: string;
+  required: boolean;
+  placeholder: string;
+  aliases: string[];
+}
+
+export interface ProductTypeSchema {
+  label: string;
+  fields: ProductTypeFieldSchema[];
 }
 
 export interface Shop {
@@ -57,8 +83,27 @@ export interface Shop {
   city: string;
   status: string;
   rejection_reason?: string | null;
+  suspended_reason?: string | null;
   created_at: string;
   product_count: number;
+}
+
+export interface Voucher {
+  id: number;
+  shop_id: number;
+  code: string;
+  title: string;
+  discount_type: 'percent' | 'fixed' | string;
+  discount_value: number;
+  min_order_amount: number;
+  max_discount_amount: number | null;
+  usage_limit_total: number;
+  used_count: number;
+  usage_limit_per_user: number;
+  starts_at: string;
+  ends_at: string;
+  is_active: boolean;
+  created_at: string;
 }
 
 export interface ProductImage {
@@ -82,11 +127,36 @@ export interface ProductVariant {
   is_default: boolean;
 }
 
+export interface VariantHistory {
+  variant: ProductVariant;
+  price_history: Array<{
+    id: number;
+    old_price: number;
+    new_price: number;
+    price_change?: number;
+    old_original_price: number | null;
+    new_original_price: number | null;
+    actor_id: number | null;
+    created_at: string;
+  }>;
+  inventory_history: Array<{
+    id: number;
+    delta_available: number;
+    delta_reserved: number;
+    reason: string;
+    reference_type: string;
+    reference_id: number | null;
+    actor_id: number | null;
+    created_at: string;
+  }>;
+}
+
 export interface ProductCard {
   id: number;
   slug: string;
   name: string;
   brand: string;
+  product_type?: string;
   short_description: string;
   status: string;
   is_featured: boolean;
@@ -104,17 +174,20 @@ export interface ProductCard {
   shop_slug: string;
   shop_name: string;
   shop_city: string;
+  approved_at?: string | null;
 }
 
 export interface ReviewItem {
   id: number;
   order_item_id: number;
   product_id: number;
+  customer_id?: number;
   customer_name: string;
   variant_name: string;
   rating: number;
   comment: string;
   created_at: string;
+  updated_at?: string | null;
 }
 
 export interface ProductDetail extends ProductCard {
@@ -172,6 +245,60 @@ export interface Cart {
   has_unavailable_selected: boolean;
 }
 
+export interface QuoteLine {
+  id: number;
+  variant_id: number;
+  product_id: number;
+  product_name: string;
+  variant_name: string;
+  sku: string;
+  image_url: string | null;
+  unit_price: number;
+  added_price: number;
+  quantity: number;
+  line_total: number;
+  price_changed: boolean;
+  is_available: boolean;
+  unavailable_reason: string | null;
+}
+
+export interface QuoteShop {
+  shop_id: number;
+  shop_slug: string;
+  shop_name: string;
+  shop_city: string;
+  shipping_zone_label: string;
+  items: QuoteLine[];
+  subtotal: number;
+  voucher_code: string | null;
+  voucher_id: number | null;
+  voucher_discount: number;
+  voucher_error: string | null;
+  base_shipping_fee: number;
+  vip_shipping_discount: number;
+  shipping_fee: number;
+  platform_fee_estimate: number;
+  total_amount: number;
+}
+
+export interface CheckoutQuote {
+  quote_hash: string;
+  source_type: string;
+  customer_tier: string;
+  customer_tier_label: string;
+  net_valid_spend_365d: number;
+  address: Address | null;
+  address_deleted: boolean;
+  total_subtotal: number;
+  total_voucher_discount: number;
+  total_shipping_fee: number;
+  total_vip_shipping_discount: number;
+  total_payable: number;
+  has_unavailable_items: boolean;
+  has_price_changes: boolean;
+  shops: QuoteShop[];
+}
+
 export interface OrderItem {
   id: number;
   product_id: number;
@@ -183,7 +310,19 @@ export interface OrderItem {
   unit_price_snapshot: number;
   quantity: number;
   line_total: number;
+  allocated_voucher_discount?: number;
+  net_line_total?: number;
+  returning_qty?: number;
+  approved_return_qty?: number;
+  returned_qty?: number;
+  refunded_qty?: number;
+  returnable_qty?: number;
   has_review: boolean;
+  review_id?: number | null;
+  review_rating?: number | null;
+  review_comment?: string | null;
+  review_updated_at?: string | null;
+  can_edit_review?: boolean;
 }
 
 export interface PaymentEvent {
@@ -192,20 +331,82 @@ export interface PaymentEvent {
   event_type: string;
   amount: number;
   status: string;
+  is_successful?: boolean;
   note: string | null;
   created_at: string;
+}
+
+export interface PaymentAttempt {
+  id: number;
+  attempt_number: number;
+  outcome: string;
+  is_successful?: boolean;
+  amount: number;
+  note: string | null;
+  created_at: string;
+}
+
+export interface ShipmentSummary {
+  id: number;
+  tracking_code: string | null;
+  carrier: string;
+  status: string;
+  delivery_attempts: number;
+  failed_delivery_count?: number;
+  was_redelivered?: boolean;
+  handover_at: string | null;
+  delivered_at: string | null;
+  return_received_at: string | null;
+  return_inspected_good_qty: number | null;
+  return_inspection_note: string | null;
 }
 
 export interface ShipmentEvent {
   id: number;
   status: string;
   description: string;
+  tracking_code?: string | null;
   created_at: string;
+}
+
+export interface RefundRecord {
+  id: number;
+  order_id: number;
+  order_code?: string | null;
+  return_request_id: number | null;
+  amount: number;
+  merchandise_amount: number;
+  shipping_amount: number;
+  reason: string;
+  trigger_type: string;
+  status: string;
+  last_outcome?: string;
+  attempt_count: number;
+  last_error: string | null;
+  can_retry?: boolean;
+  processed_at: string | null;
+  created_at: string;
+}
+
+export interface ReturnItem {
+  id: number;
+  order_item_id: number;
+  product_name_snapshot: string;
+  variant_name_snapshot: string;
+  sku_snapshot: string;
+  quantity: number;
+  good_quantity: number;
+  damaged_quantity: number;
+  remaining_quantity?: number;
+  item_condition: string | null;
+  inspection_note: string | null;
+  refund_amount: number;
 }
 
 export interface ReturnRequest {
   instructions: string | null;
   tracking: string | null;
+  received_at?: string | null;
   id: number;
   order_id: number;
   order_code?: string | null;
@@ -214,6 +415,11 @@ export interface ReturnRequest {
   reason: string;
   evidence_images: string[];
   status: string;
+  refund_id?: number | null;
+  refund_status?: string | null;
+  refund_attempt_count?: number;
+  refund_last_error?: string | null;
+  can_retry_refund?: boolean;
   seller_response: string | null;
   seller_responded_at: string | null;
   admin_inspection_note: string | null;
@@ -221,6 +427,8 @@ export interface ReturnRequest {
   restock_done_at: string | null;
   refund_amount: number;
   refunded_at: string | null;
+  is_legacy?: boolean;
+  items?: ReturnItem[];
   created_at: string;
 }
 
@@ -242,10 +450,22 @@ export interface Order {
   shipment_status: string;
   settlement_status: string;
   subtotal: number;
+  voucher_code_snapshot?: string | null;
+  voucher_discount?: number;
+  base_shipping_fee?: number;
+  vip_shipping_discount?: number;
   shipping_fee: number;
   platform_fee: number;
   total_amount: number;
   seller_payout_amount: number;
+  net_merchandise_amount?: number;
+  refunded_amount?: number;
+  refunded_merchandise_amount?: number;
+  refunded_shipping_amount?: number;
+  failed_refund_amount?: number;
+  remaining_merchandise_amount?: number;
+  customer_tier_snapshot?: string;
+  source_type?: string;
   shipping_address: {
     recipient_name: string;
     phone: string;
@@ -255,19 +475,59 @@ export interface Order {
     street_address: string;
   };
   note: string | null;
+  payment_expires_at?: string | null;
   cod_collected_at: string | null;
   delivered_at: string | null;
   cancelled_at: string | null;
   cancel_reason: string | null;
+  is_legacy?: boolean;
   created_at: string;
   updated_at: string;
   items: OrderItem[];
   payment_events: PaymentEvent[];
+  payment_attempts?: PaymentAttempt[];
+  shipment?: ShipmentSummary | null;
   shipment_events: ShipmentEvent[];
   return_request: ReturnRequest | null;
+  return_requests?: ReturnRequest[];
+  refunds?: RefundRecord[];
   can_cancel: boolean;
   can_return: boolean;
   can_review: boolean;
+  can_retry_payment?: boolean;
+  retry_block_reason?: string | null;
+}
+
+export interface CheckoutGroup {
+  id: string;
+  customer_tier_snapshot: string;
+  payment_method: string;
+  total_subtotal: number;
+  total_voucher_discount: number;
+  total_shipping_fee: number;
+  total_vip_shipping_discount: number;
+  total_payable: number;
+  total_due?: number;
+  awaiting_reconciliation_amount?: number;
+  failed_order_ids?: number[];
+  failed_order_codes?: string[];
+  summary_status?: string;
+  summary_message?: string;
+  status_counts?: Record<string, number>;
+  can_retry_any?: boolean;
+  created_at: string;
+  orders: Order[];
+}
+
+export interface SupportMessage {
+  id: number;
+  ticket_id: number;
+  sender_id: number;
+  sender_name?: string | null;
+  sender_role: string;
+  is_from_admin?: boolean;
+  body: string;
+  created_at: string;
 }
 
 export interface SupportTicket {
@@ -275,11 +535,13 @@ export interface SupportTicket {
   user_id: number;
   user_name?: string | null;
   order_id: number | null;
+  order_code?: string | null;
   subject: string;
   category: string;
   message: string;
   status: string;
   admin_reply: string | null;
+  messages?: SupportMessage[];
   created_at: string;
   updated_at: string;
 }
@@ -306,12 +568,14 @@ export interface SearchChip {
 export interface SearchInterpretResponse {
   intent: SearchIntent;
   chips: SearchChip[];
+  requires_clarification?: boolean;
   latency_ms: number;
 }
 
 export interface SearchExecuteResponse extends PaginatedProducts {
   applied_intent: SearchIntent;
   chips: SearchChip[];
+  requires_clarification?: boolean;
   retrieval_mode: string;
 }
 

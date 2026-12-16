@@ -1,6 +1,7 @@
-from datetime import datetime
 from typing import Literal
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
+
+from app.core.time_utils import UtcDateTime
 
 
 class RegisterRequest(BaseModel):
@@ -31,6 +32,11 @@ class ProfileUpdateRequest(BaseModel):
     phone: str | None = Field(default=None, max_length=20)
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
 class UserOut(BaseModel):
     id: int
     email: str
@@ -39,10 +45,21 @@ class UserOut(BaseModel):
     avatar_url: str | None
     role: str
     is_active: bool
-    created_at: datetime
+    created_at: UtcDateTime
     shop_id: int | None = None
     shop_status: str | None = None
     shop_name: str | None = None
+    active_listing_count: int | None = None
+    pending_order_count: int | None = None
+    approved_shop_count: int | None = None
+    approved_product_count: int | None = None
+    resolved_ticket_count: int | None = None
+    processed_refund_count: int | None = None
+    settlement_count: int | None = None
+    customer_tier: str = "new"
+    customer_tier_label: str = "Khách hàng mới"
+    net_valid_spend_365d: int = 0
+    vip_threshold: int = 10_000_000
 
 
 class AuthResponse(BaseModel):
@@ -73,4 +90,4 @@ class AddressOut(BaseModel):
     ward: str
     street_address: str
     is_default: bool
-    created_at: datetime
+    created_at: UtcDateTime

@@ -27,7 +27,13 @@ export default async function setup(config: FullConfig) {
       if (i === 299) throw new Error('Test API timeout');
       await new Promise(resolve => setTimeout(resolve, 200));
     }
-    vite = await createServer({ server: { port: Number(origin.port), strictPort: true } });
+    vite = await createServer({
+      server: {
+        port: Number(origin.port),
+        strictPort: true,
+        watch: { ignored: ['**/e2e/**', '**/test-results/**', '**/playwright-report/**'] },
+      },
+    });
     await vite.listen();
     return close;
   } catch (error) {

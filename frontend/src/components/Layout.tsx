@@ -19,7 +19,7 @@ import {
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import type { Address, Cart, Category } from '@/types/api';
-import { MobileCategoryDrawer } from '@/components/CategoryNav';
+import { MobileCategoryDrawer, buildCategoryTree } from '@/components/CategoryNav';
 import { AISearchModal } from '@/components/AISearchModal';
 
 export function Layout() {
@@ -33,23 +33,28 @@ export function Layout() {
     mode: 'voice',
   });
 
+  const isCustomer = user?.role === 'customer';
+  const isBuyerOrGuest = !user || isCustomer;
+
   const { data: categories = [] } = useQuery({
     queryKey: ['categories'],
     queryFn: () => apiRequest<Category[]>('/api/v1/categories'),
     staleTime: 5 * 60_000,
   });
 
+  const rootCategories = buildCategoryTree(categories).map((node) => node.category);
+
   const { data: cart } = useQuery({
     queryKey: ['cart'],
     queryFn: () => apiRequest<Cart>('/api/v1/cart'),
-    enabled: !!user,
+    enabled: isCustomer,
     staleTime: 15_000,
   });
 
   const { data: addresses = [] } = useQuery({
     queryKey: ['addresses'],
     queryFn: () => apiRequest<Address[]>('/api/v1/addresses'),
-    enabled: !!user,
+    enabled: isCustomer,
     staleTime: 60_000,
   });
 
@@ -102,9 +107,11 @@ export function Layout() {
           </form>
 
           <div className="mast-tools">
-            <Link className="address-link" to={user ? '/tai-khoan/dia-chi' : '/dang-nhap'} title="Địa chỉ giao hàng">
-              <MapPin /><span>{defaultAddr ? defaultAddr.district : 'Chọn địa chỉ'}</span>
-            </Link>
+            {isBuyerOrGuest && (
+              <Link className="address-link" to={user ? '/tai-khoan/dia-chi' : '/dang-nhap'} title="Địa chỉ giao hàng">
+                <MapPin /><span>{defaultAddr ? defaultAddr.district : 'Chọn địa chỉ'}</span>
+              </Link>
+            )}
             {user && user.role !== 'customer' && (
               <Link to={user.role === 'admin' ? '/quan-tri' : '/kenh-nguoi-ban'}
                 aria-label={user.role === 'admin' ? 'Quản trị' : 'Kênh người bán'}>
@@ -112,7 +119,7 @@ export function Layout() {
                 <span className="hidden xl:block">{user.role === 'admin' ? 'Quản trị' : 'Người bán'}</span>
               </Link>
             )}
-            {user?.role === 'customer' && <Link to="/don-hang" className="order-link" title="Đơn hàng" aria-label="Đơn hàng"><Package /></Link>}
+            {isCustomer && <Link to="/don-hang" className="order-link" title="Đơn hàng" aria-label="Đơn hàng"><Package /></Link>}
             <Link to={user ? '/tai-khoan' : '/dang-nhap'} aria-label={user?.full_name || 'Đăng nhập'}>
               <UserIcon /><span className="user-name">{user?.full_name || 'Đăng nhập'}</span>
             </Link>
@@ -126,10 +133,12 @@ export function Layout() {
                 }
               }}><LogOut /></button>
             )}
-            <Link to="/gio-hang" aria-label="Giỏ hàng" className="bag-link">
-              <ShoppingBag />
-              {cart && cart.total_items > 0 && <b>{cart.total_items > 99 ? '99+' : cart.total_items}</b>}
-            </Link>
+            {isBuyerOrGuest && (
+              <Link to="/gio-hang" aria-label="Giỏ hàng" className="bag-link">
+                <ShoppingBag />
+                {cart && cart.total_items > 0 && <b>{cart.total_items > 99 ? '99+' : cart.total_items}</b>}
+              </Link>
+            )}
           </div>
         </div>
       </header>
@@ -137,7 +146,7 @@ export function Layout() {
         <div className="bm-container">
           <h2 className="sr-only">Danh mục nổi bật</h2>
           <Link to="/tim-kiem"><LayoutGrid size={17} />Tất cả sản phẩm</Link>
-          {categories.map(cat => (
+          {rootCategories.map(cat => (
             <Link key={cat.id} to={`/danh-muc/${cat.slug}`}
               aria-current={location.pathname === '/danh-muc/' + cat.slug ? 'page' : undefined}>
               {cat.name}
@@ -157,7 +166,7 @@ export function Layout() {
           <div>
             <Link to="/" className="brand mb-3"><img src="/ice.svg" alt="" width="28" height="28" />Băng Market</Link>
             <p className="leading-relaxed">
-              Miễn phí vận chuyển cho mọi đơn hàng. Yêu cầu trả hàng trong vòng 7 ngày sau khi nhận.
+              Giao hàng toàn quốc cùng tỉnh 20.000₫, miễn phí cho khách hàng VIP. Yêu cầu trả hàng trong vòng 7 ngày sau khi nhận.
             </p>
           </div>
           <div>
@@ -219,15 +228,29 @@ export function Layout() {
           <AudioLines className="h-5 w-5" />
           <span>Tìm AI</span>
         </button>
-        <Link
-          to="/don-hang"
-          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
-            location.pathname.startsWith('/don-hang') ? 'text-bm-primary' : 'text-bm-text-muted'
-          }`}
-        >
-          <Package className="h-5 w-5" />
-          <span>Đơn hàng</span>
-        </Link>
+        {user && user.role !== 'customer' ? (
+          <Link
+            to={user.role === 'admin' ? '/quan-tri' : '/kenh-nguoi-ban'}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+              location.pathname.startsWith('/quan-tri') || location.pathname.startsWith('/kenh-nguoi-ban')
+                ? 'text-bm-primary'
+                : 'text-bm-text-muted'
+            }`}
+          >
+            {user.role === 'admin' ? <ShieldCheck className="h-5 w-5" /> : <Store className="h-5 w-5" />}
+            <span>{user.role === 'admin' ? 'Quản trị' : 'Gian hàng'}</span>
+          </Link>
+        ) : (
+          <Link
+            to="/don-hang"
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+              location.pathname.startsWith('/don-hang') ? 'text-bm-primary' : 'text-bm-text-muted'
+            }`}
+          >
+            <Package className="h-5 w-5" />
+            <span>Đơn hàng</span>
+          </Link>
+        )}
         <Link
           to={user ? '/tai-khoan' : '/dang-nhap'}
           className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${

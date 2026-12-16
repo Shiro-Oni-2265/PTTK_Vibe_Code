@@ -1,9 +1,11 @@
+import asyncio
 import os
 import sys
 from pathlib import Path
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from collections import OrderedDict, deque
 from time import monotonic
+from app.business.services.order_service import OrderService
 from app.business.services.system_service import SystemService
 from app.data.database import SessionLocal
 from fastapi import FastAPI, Request
@@ -18,10 +20,30 @@ from app.core.exceptions import AppError
 from app.presentation.controllers import admin, auth, cart_orders, catalog, search, seller, system
 
 
+async def _expire_overdue_orders_loop(interval_seconds: int = 60) -> None:
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            with SessionLocal() as db:
+                OrderService(db).expire_overdue_orders()
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     with SessionLocal() as db:
         SystemService(db).validate_environment(settings.production)
+        try:
+            OrderService(db).expire_overdue_orders()
+        except Exception:
+            pass
+    expiry_task: asyncio.Task | None = None
+    if (
+        "PYTEST_CURRENT_TEST" not in os.environ
+        and "pytest" not in sys.modules
+    ):
+        expiry_task = asyncio.create_task(_expire_overdue_orders_loop(60))
     if (
         not settings.production
         and "PYTEST_CURRENT_TEST" not in os.environ
@@ -30,7 +52,13 @@ async def lifespan(app: FastAPI):
         hybrid_index.load_from_disk()
         if settings.local_ai_enabled and settings.ai_warmup_on_startup:
             hybrid_index.start_background_warmup()
-    yield
+    try:
+        yield
+    finally:
+        if expiry_task is not None:
+            expiry_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await expiry_task
 
 
 def create_app() -> FastAPI:

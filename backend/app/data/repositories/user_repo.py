@@ -1,8 +1,10 @@
 from datetime import datetime
-from sqlalchemy import select, update
+from sqlalchemy import and_, func, or_, select, update
 
+from app.core.time_utils import ensure_utc
 from app.data.repositories.base import Repository
-from app.data.entities.user import User, SessionRecord, Address
+from app.data.entities.commerce import Order, Refund, ReturnRequest
+from app.data.entities.user import Address, SessionRecord, User
 
 
 class UserRepository(Repository[
@@ -34,6 +36,16 @@ class UserRepository(Repository[
         session_rec.revoked_at = now
         self.db.flush()
 
+    def revoke_other_sessions(self, user_id: int, keep_session_id: int | None, now: datetime) -> None:
+        stmt = (
+            update(SessionRecord)
+            .where(SessionRecord.user_id == user_id, SessionRecord.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+        if keep_session_id is not None:
+            stmt = stmt.where(SessionRecord.id != keep_session_id)
+        self.db.execute(stmt)
+
     def list_addresses(self, user_id: int) -> list[Address]:
         return list(
             self.db.scalars(
@@ -61,3 +73,62 @@ class UserRepository(Repository[
     def delete_address(self, addr: Address) -> None:
         self.db.delete(addr)
         self.db.flush()
+
+    def customer_spend_stats_365d(self, user_id: int, since_dt: datetime) -> tuple[int, int]:
+        """Compute (all_time_valid_order_count, net_merchandise_spend_365d) from delivered & paid orders minus succeeded refunds."""
+        delivered_paid_rows = self.db.execute(
+            select(
+                Order.id,
+                (Order.subtotal - Order.voucher_discount).label("net_goods"),
+                Order.delivered_at,
+            ).where(
+                Order.customer_id == user_id,
+                Order.order_status.in_(["delivered", "return_requested", "returned"]),
+                Order.shipment_status == "delivered",
+                Order.delivered_at.is_not(None),
+                Order.payment_status.in_(["paid", "partially_refunded", "refunded"]),
+                or_(Order.payment_method != "cod", Order.cod_collected_at.is_not(None)),
+            )
+        ).all()
+        if not delivered_paid_rows:
+            return 0, 0
+
+        order_ids = [int(r.id) for r in delivered_paid_rows]
+        refund_rows = self.db.execute(
+            select(Refund.order_id, func.coalesce(func.sum(Refund.merchandise_amount), 0))
+            .where(Refund.order_id.in_(order_ids), Refund.status == "succeeded")
+            .group_by(Refund.order_id)
+        ).all()
+        refund_by_order = {int(oid): int(amt or 0) for oid, amt in refund_rows}
+
+        # Legacy fallback for orders without any Refund rows that have refunded ReturnRequests
+        orders_with_any_refund_row = {
+            int(oid)
+            for (oid,) in self.db.execute(
+                select(Refund.order_id).where(Refund.order_id.in_(order_ids)).distinct()
+            ).all()
+        }
+        missing_refund_ids = [oid for oid in order_ids if oid not in orders_with_any_refund_row]
+        if missing_refund_ids:
+            legacy_rr = self.db.execute(
+                select(ReturnRequest.order_id, func.coalesce(func.sum(ReturnRequest.refund_amount), 0))
+                .where(ReturnRequest.order_id.in_(missing_refund_ids), ReturnRequest.status == "refunded")
+                .group_by(ReturnRequest.order_id)
+            ).all()
+            for oid, amt in legacy_rr:
+                refund_by_order[int(oid)] = int(amt or 0)
+
+        since_utc = ensure_utc(since_dt)
+        valid_order_count = 0
+        net_spend_365d = 0
+        for row in delivered_paid_rows:
+            oid = int(row.id)
+            gross_goods = max(0, int(row.net_goods or 0))
+            order_net = max(0, gross_goods - refund_by_order.get(oid, 0))
+            if order_net > 0:
+                valid_order_count += 1
+                delivered_utc = ensure_utc(row.delivered_at)
+                if delivered_utc is not None and since_utc is not None and delivered_utc >= since_utc:
+                    net_spend_365d += order_net
+
+        return valid_order_count, net_spend_365d

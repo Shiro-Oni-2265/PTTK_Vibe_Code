@@ -81,7 +81,7 @@ test.describe('Băng Market E2E Flows', () => {
     await expect(page).toHaveURL(/\/thanh-toan\?buy=/);
     const codResponse = page.waitForResponse(r => r.url().endsWith('/api/v1/checkout') && r.status() === 201);
     await page.getByRole('button', { name: 'Đặt hàng ngay' }).click();
-    await expect(page).toHaveURL('/xac-nhan-don');
+    await expect(page).toHaveURL(/\/xac-nhan-don(\?group=.*)?$/);
     await expect(page.getByText('Đặt hàng thành công!')).toBeVisible();
 
     const [cod] = await (await codResponse).json();
@@ -93,7 +93,7 @@ test.describe('Băng Market E2E Flows', () => {
     await expect(page).toHaveURL(/\/thanh-toan\?buy=/);
     await page.getByText('Thanh toán trực tuyến (Mô phỏng)').click();
     await page.getByRole('button', { name: 'Đặt hàng ngay' }).click();
-    await expect(page).toHaveURL('/xac-nhan-don');
+    await expect(page).toHaveURL(/\/xac-nhan-don(\?group=.*)?$/);
 
     // Logout & Login as Seller 1 -> Fulfill order (Confirm -> Pack -> Handover)
     await page.getByLabel('Đăng xuất').click();
@@ -103,7 +103,7 @@ test.describe('Băng Market E2E Flows', () => {
     await page.getByRole('button', { name: 'Đăng nhập' }).click();
     await expect(page).toHaveURL('/kenh-nguoi-ban');
 
-    await page.getByRole('button', { name: 'Đơn hàng' }).click();
+    await page.getByRole('button', { name: 'Đơn hàng', exact: true }).click();
     await page.getByLabel('Tìm đơn hàng').fill(cod.order_code);
     const shopOrder = page.locator('article').filter({ hasText: cod.order_code });
     await expect(shopOrder).toContainText(cod.items[0].sku_snapshot);

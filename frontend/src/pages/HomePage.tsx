@@ -108,7 +108,7 @@ export class HomePage extends Component<HomePageProps> {
           </section>
         )}
         <div className="assurances">
-          <Link to="/chinh-sach#thanh-toan"><Truck />Miễn phí vận chuyển</Link>
+          <Link to="/chinh-sach#thanh-toan"><Truck />Giao hàng toàn quốc · VIP miễn phí cùng tỉnh</Link>
           <Link to="/chinh-sach"><RotateCcw />Trả hàng trong 7 ngày</Link>
           <Link to="/chinh-sach"><ShieldCheck />Gian hàng đã kiểm duyệt</Link>
         </div>

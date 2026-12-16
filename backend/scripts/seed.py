@@ -1,4 +1,4 @@
-"""Idempotent database seed for Băng Market: accounts, 6 categories, 4+1 shops, 54 products, historical orders, reviews."""
+"""Idempotent database seed for Băng Market: accounts, 6 root categories + subcategories, 4+1 shops, 58 products across 10 types, vouchers, orders, payments, shipments, and support threads."""
 import json
 import sys
 import uuid
@@ -8,27 +8,52 @@ from sqlalchemy import select
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
-from app.data.database import Base, SessionLocal, engine  # noqa: E402
+from app.business.domain.products import build_product_domain  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.core.time_utils import utc_now  # noqa: E402
+from app.data.database import Base, SessionLocal, engine  # noqa: E402
 from app.data.entities.catalog import Category, Product, ProductImage, ProductVariant, Shop  # noqa: E402
 from app.data.entities.commerce import (  # noqa: E402
     AuditLog,
+    CheckoutGroup,
     Order,
     OrderItem,
+    PaymentAttemptRecord,
     PaymentEvent,
+    PaymentRecord,
     Review,
     Settlement,
     ShipmentEvent,
+    ShipmentRecord,
+    SupportMessage,
     SupportTicket,
+    Voucher,
 )
 from app.data.entities.user import Address, User  # noqa: E402
-from scripts.seed_data import CATEGORIES, PRODUCTS, SHOPS  # noqa: E402
+from scripts.seed_data import CATEGORIES, PRODUCTS, SHOPS, SUBCATEGORIES, VOUCHERS  # noqa: E402
+
+
+def _address_snapshot(addr: Address) -> str:
+    return json.dumps(
+        {
+            "recipient_name": addr.recipient_name,
+            "phone": addr.phone,
+            "province": addr.province,
+            "district": addr.district,
+            "ward": addr.ward,
+            "street_address": addr.street_address,
+        },
+        ensure_ascii=False,
+    )
 
 
 def seed():
     from app.core.config import settings
+
     if settings.production:
         raise RuntimeError("Demo seed is disabled in production")
     Base.metadata.create_all(bind=engine)
@@ -36,7 +61,10 @@ def seed():
     try:
         if db.scalar(select(AuditLog.id).filter_by(action="production_initialized").limit(1)):
             raise RuntimeError("Cannot seed a production database")
-        # 1. Users (Admin, Customers, Sellers)
+
+        now = utc_now()
+
+        # 1. Users (Admin, Customers across New/Regular/VIP tiers, Sellers)
         def get_or_create_user(email: str, password: str, full_name: str, role: str, phone: str) -> User:
             u = db.scalar(select(User).where(User.email == email))
             if u:
@@ -53,12 +81,40 @@ def seed():
             db.flush()
             return u
 
+        def ensure_address(
+            user: User,
+            *,
+            recipient: str,
+            phone: str,
+            province: str,
+            district: str,
+            ward: str,
+            street: str,
+            is_default: bool = True,
+        ) -> None:
+            if db.scalar(select(Address).where(Address.user_id == user.id)):
+                return
+            db.add(
+                Address(
+                    user_id=user.id,
+                    recipient_name=recipient,
+                    phone=phone,
+                    province=province,
+                    district=district,
+                    ward=ward,
+                    street_address=street,
+                    is_default=is_default,
+                )
+            )
+
         admin = get_or_create_user("admin@bangmarket.vn", "Admin@123456", "Quản trị viên Băng Market", "admin", "0900000001")
         cust1 = get_or_create_user("khach1@bangmarket.vn", "Customer@123", "Nguyễn Lan Anh", "customer", "0912345678")
         cust2 = get_or_create_user("khach2@bangmarket.vn", "Customer@123", "Trần Quốc Bảo", "customer", "0987654321")
+        cust_vip = get_or_create_user("vip@bangmarket.vn", "Customer@123", "Phạm Minh Châu", "customer", "0918889999")
+        cust_reg = get_or_create_user("regular@bangmarket.vn", "Customer@123", "Hoàng Gia Huy", "customer", "0917778888")
+        cust_new = get_or_create_user("newcust@bangmarket.vn", "Customer@123", "Lê Thảo My", "customer", "0916667777")
         pending_seller = get_or_create_user("seller.pending@bangmarket.vn", "Seller@123456", "Đỗ Hải Đăng", "seller", "0905556677")
 
-        # Addresses for customers
         if not db.scalar(select(Address).where(Address.user_id == cust1.id)):
             db.add_all([
                 Address(
@@ -82,21 +138,45 @@ def seed():
                     is_default=False,
                 ),
             ])
-        if not db.scalar(select(Address).where(Address.user_id == cust2.id)):
-            db.add(
-                Address(
-                    user_id=cust2.id,
-                    recipient_name="Trần Quốc Bảo",
-                    phone="0987654321",
-                    province="Hà Nội",
-                    district="Quận Cầu Giấy",
-                    ward="Phường Dịch Vọng",
-                    street_address="102 Xuân Thủy",
-                    is_default=True,
-                )
-            )
+        ensure_address(
+            cust2,
+            recipient="Trần Quốc Bảo",
+            phone="0987654321",
+            province="Hà Nội",
+            district="Quận Cầu Giấy",
+            ward="Phường Dịch Vọng",
+            street="102 Xuân Thủy",
+        )
+        ensure_address(
+            cust_vip,
+            recipient="Phạm Minh Châu",
+            phone="0918889999",
+            province="TP. Hồ Chí Minh",
+            district="Quận 3",
+            ward="Phường Võ Thị Sáu",
+            street="88 Nguyễn Thị Minh Khai",
+        )
+        ensure_address(
+            cust_reg,
+            recipient="Hoàng Gia Huy",
+            phone="0917778888",
+            province="Hà Nội",
+            district="Quận Hoàn Kiếm",
+            ward="Phường Tràng Tiền",
+            street="24 Hai Bà Trưng",
+        )
+        ensure_address(
+            cust_new,
+            recipient="Lê Thảo My",
+            phone="0916667777",
+            province="Đà Nẵng",
+            district="Quận Hải Châu",
+            ward="Phường Thạch Thang",
+            street="56 Bạch Đằng",
+        )
+        db.flush()
 
-        # 2. Categories
+        # 2. Root Categories (6) + Subcategories
         cat_map: dict[str, Category] = {}
         for c in CATEGORIES:
             existing = db.scalar(select(Category).where(Category.slug == c["slug"]))
@@ -112,6 +192,23 @@ def seed():
                 db.add(existing)
                 db.flush()
             cat_map[c["slug"]] = existing
+
+        for sub in SUBCATEGORIES:
+            existing = db.scalar(select(Category).where(Category.slug == sub["slug"]))
+            if not existing:
+                existing = Category(
+                    parent_id=cat_map[sub["parent"]].id,
+                    slug=sub["slug"],
+                    name=sub["name"],
+                    description=sub["description"],
+                    icon_name=sub["icon_name"],
+                    default_product_type=sub["default_product_type"],
+                    sort_order=sub["sort_order"],
+                    is_active=True,
+                )
+                db.add(existing)
+                db.flush()
+            cat_map[sub["slug"]] = existing
 
         # 3. Shops (4 approved + 1 pending)
         shop_map: dict[str, Shop] = {}
@@ -129,7 +226,7 @@ def seed():
                     city=s["city"],
                     status=s["status"],
                     approved_by=admin.id,
-                    approved_at=utc_now() - timedelta(days=30),
+                    approved_at=now - timedelta(days=30),
                 )
                 db.add(existing)
                 db.flush()
@@ -142,40 +239,96 @@ def seed():
                     slug="goc-nho-handmade",
                     name="Góc Nhỏ Handmade",
                     description="Đồ thủ công gốm sứ và quà tặng thiết kế thủ công tại Đà Lạt.",
+                    logo_url="/static/catalog/shops/to-am-xanh-home.jpg",
+                    banner_url="/static/catalog/banners/hero-side-1.jpg",
                     city="Lâm Đồng",
                     status="pending",
                 )
             )
+            db.flush()
 
-        # 4. Products (54 approved products)
+        # 3b. Active Shop Vouchers
+        for v_cfg in VOUCHERS:
+            shop_rec = shop_map[v_cfg["shop"]]
+            existing_v = db.scalar(
+                select(Voucher).where(Voucher.shop_id == shop_rec.id, Voucher.code == v_cfg["code"])
+            )
+            if not existing_v:
+                db.add(
+                    Voucher(
+                        shop_id=shop_rec.id,
+                        code=v_cfg["code"],
+                        title=v_cfg["title"],
+                        discount_type=v_cfg["discount_type"],
+                        discount_value=v_cfg["discount_value"],
+                        min_order_amount=v_cfg["min_order_amount"],
+                        max_discount_amount=v_cfg["max_discount_amount"],
+                        usage_limit_total=v_cfg["usage_limit_total"],
+                        used_count=0,
+                        usage_limit_per_user=v_cfg["usage_limit_per_user"],
+                        starts_at=now - timedelta(days=5),
+                        ends_at=now + timedelta(days=v_cfg["days_valid"]),
+                        is_active=True,
+                    )
+                )
+        db.flush()
+
+        # 4. Products (58 approved products across all 10 product_type classes)
         prod_map: dict[str, Product] = {}
         for p in PRODUCTS:
+            ptype = p.get("product_type", "general")
+            dom = build_product_domain(
+                product_type=ptype,
+                slug=p["slug"],
+                name=p["name"],
+                brand=p["brand"],
+                status="approved",
+                specs=p["specs"],
+                variants=[
+                    {
+                        "sku": v["sku"],
+                        "name": v["name"],
+                        "attributes": v["attrs"],
+                        "price": v["price"],
+                        "is_active": True,
+                        "is_default": bool(v.get("default", idx == 0 and len(p["variants"]) == 1)),
+                    }
+                    for idx, v in enumerate(p["variants"])
+                ],
+            )
+            normalized_specs = dom.validate_and_normalize_specs()
+            cat_key = p.get("subcategory") or p["category"]
             existing = db.scalar(select(Product).where(Product.slug == p["slug"]))
             if existing:
+                existing.product_type = ptype
+                existing.category_id = cat_map[cat_key].id
+                existing.specs_json = json.dumps(normalized_specs, ensure_ascii=False)
                 prod_map[p["slug"]] = existing
                 continue
             prod = Product(
                 shop_id=shop_map[p["shop"]].id,
-                category_id=cat_map[p["category"]].id,
+                category_id=cat_map[cat_key].id,
+                product_type=ptype,
                 slug=p["slug"],
                 name=p["name"],
                 brand=p["brand"],
                 short_description=p["short_desc"],
                 description=p["desc"],
-                specs_json=json.dumps(p["specs"], ensure_ascii=False),
+                specs_json=json.dumps(normalized_specs, ensure_ascii=False),
                 status="approved",
+                approved_at=now - timedelta(days=20),
                 is_featured=bool(p["featured"]),
                 is_archived=False,
             )
             db.add(prod)
             db.flush()
 
-            # 2 local images per product
+            img_base = p.get("image_slug") or p["slug"]
             for img_idx in (1, 2):
                 db.add(
                     ProductImage(
                         product_id=prod.id,
-                        url=f"/static/catalog/products/{p['slug']}-{img_idx}.jpg",
+                        url=f"/static/catalog/products/{img_base}-{img_idx}.jpg",
                         alt_text=f"{p['name']} - ảnh {img_idx}",
                         sort_order=img_idx - 1,
                         is_primary=(img_idx == 1),
@@ -194,26 +347,13 @@ def seed():
                         stock_available=v["stock"],
                         stock_reserved=0,
                         is_active=True,
-                        is_default=bool(v.get("default", v_idx == 0 and len(p["variants"]) == 1)),
+                        is_default=bool(v.get("default", v_idx == 0)),
                     )
                 )
             db.flush()
             prod_map[p["slug"]] = prod
 
-        # 5. Historical Orders, Reviews, Settlement, Support Ticket (idempotent check by order_code)
-        now = utc_now()
-        addr_snap_1 = json.dumps(
-            {
-                "recipient_name": "Nguyễn Lan Anh",
-                "phone": "0912345678",
-                "province": "TP. Hồ Chí Minh",
-                "district": "Quận 1",
-                "ward": "Phường Bến Nghé",
-                "street_address": "45 Lê Lợi, Tòa nhà Băng Xanh",
-            },
-            ensure_ascii=False,
-        )
-
+        # 5. Historical Orders, CheckoutGroups, Payments, Shipments, Reviews, Settlements
         def create_hist_order(
             code: str,
             customer: User,
@@ -228,6 +368,7 @@ def seed():
             settlement_status: str,
             cod_collected: bool = False,
             settled: bool = False,
+            customer_tier: str = "regular",
             review_rating: int | None = None,
             review_comment: str = "",
         ):
@@ -235,27 +376,50 @@ def seed():
                 return
             prod = prod_map[prod_slug]
             var = db.scalar(select(ProductVariant).where(ProductVariant.product_id == prod.id))
+            addr = db.scalar(select(Address).where(Address.user_id == customer.id).order_by(Address.is_default.desc()))
             subtotal = var.price * qty
             fee = (subtotal * 500) // 10000
             created_ts = now - timedelta(days=days_ago)
             delivered_ts = (now - timedelta(days=max(0, days_ago - 2))) if order_status == "delivered" else None
+            group_id = uuid.uuid4().hex
+            img_url = (prod.images[0].url if prod.images else f"/static/catalog/products/{prod.slug}-1.jpg")
+
+            db.add(
+                CheckoutGroup(
+                    id=group_id,
+                    customer_id=customer.id,
+                    customer_tier_snapshot=customer_tier,
+                    payment_method=payment_method,
+                    total_subtotal=subtotal,
+                    total_voucher_discount=0,
+                    total_shipping_fee=0,
+                    total_vip_shipping_discount=0,
+                    total_payable=subtotal,
+                    created_at=created_ts,
+                )
+            )
 
             o = Order(
                 order_code=code,
                 customer_id=customer.id,
                 shop_id=prod.shop_id,
-                checkout_group_id=uuid.uuid4().hex,
+                checkout_group_id=group_id,
                 order_status=order_status,
                 payment_method=payment_method,
                 payment_status=payment_status,
                 shipment_status=shipment_status,
                 settlement_status=settlement_status,
                 subtotal=subtotal,
+                voucher_discount=0,
+                base_shipping_fee=0,
+                vip_shipping_discount=0,
                 shipping_fee=0,
                 platform_fee=fee,
                 total_amount=subtotal,
                 seller_payout_amount=subtotal - fee,
-                shipping_address_snapshot_json=addr_snap_1,
+                customer_tier_snapshot=customer_tier,
+                source_type="cart",
+                shipping_address_snapshot_json=_address_snapshot(addr),
                 inventory_consumed_at=created_ts if order_status in ("handed_over", "delivered") else None,
                 cod_collected_at=delivered_ts if cod_collected else None,
                 delivered_at=delivered_ts,
@@ -272,31 +436,79 @@ def seed():
                 product_name_snapshot=prod.name,
                 variant_name_snapshot=var.name,
                 sku_snapshot=var.sku,
-                image_url_snapshot=f"/static/catalog/products/{prod.slug}-1.jpg",
+                image_url_snapshot=img_url,
                 unit_price_snapshot=var.price,
                 quantity=qty,
                 line_total=subtotal,
+                allocated_voucher_discount=0,
+                net_line_total=subtotal,
             )
             db.add(oi)
+            db.flush()
+
+            paid_at = (delivered_ts if cod_collected else created_ts) if payment_status == "paid" else None
+            pay_rec = PaymentRecord(
+                order_id=o.id,
+                method=payment_method,
+                status=payment_status,
+                amount=subtotal,
+                paid_at=paid_at,
+                cod_collected_at=delivered_ts if cod_collected else None,
+                created_at=created_ts,
+            )
+            db.add(pay_rec)
+            db.flush()
+
+            if payment_method == "online":
+                db.add(
+                    PaymentAttemptRecord(
+                        payment_id=pay_rec.id,
+                        order_id=o.id,
+                        attempt_number=1,
+                        outcome=payment_status if payment_status in ("paid", "failed", "unknown") else "paid",
+                        amount=subtotal,
+                        actor_id=customer.id,
+                        note="Giao dịch trực tuyến khởi tạo mẫu",
+                        created_at=created_ts,
+                    )
+                )
+
+            ship_rec = ShipmentRecord(
+                order_id=o.id,
+                tracking_code=f"BMX-{code[-6:]}" if shipment_status in ("in_transit", "delivered") else None,
+                carrier="Băng Express",
+                status=shipment_status,
+                delivery_attempts=1 if shipment_status == "delivered" else 0,
+                handover_at=created_ts + timedelta(hours=12) if shipment_status in ("in_transit", "delivered") else None,
+                delivered_at=delivered_ts,
+                created_at=created_ts,
+            )
+            db.add(ship_rec)
             db.flush()
 
             db.add(
                 PaymentEvent(
                     order_id=o.id,
                     method=payment_method,
-                    event_type="online_paid" if payment_status == "paid" else ("online_unknown" if payment_status == "unknown" else "init"),
+                    event_type=(
+                        "cod_collected"
+                        if (payment_method == "cod" and payment_status == "paid")
+                        else ("online_paid" if payment_status == "paid" else ("online_unknown" if payment_status == "unknown" else "init"))
+                    ),
                     amount=subtotal,
                     status=payment_status,
                     note="Dữ liệu đơn hàng lịch sử demo",
-                    actor_id=customer.id,
-                    created_at=created_ts,
+                    actor_id=admin.id if cod_collected else customer.id,
+                    created_at=paid_at or created_ts,
                 )
             )
             db.add(
                 ShipmentEvent(
                     order_id=o.id,
+                    shipment_id=ship_rec.id,
                     status=shipment_status,
                     description="Cập nhật trạng thái vận chuyển",
+                    tracking_code=ship_rec.tracking_code,
                     actor_id=admin.id,
                     created_at=delivered_ts or created_ts,
                 )
@@ -343,14 +555,26 @@ def seed():
             shipment_status="delivered", settlement_status="eligible", cod_collected=True,
             review_rating=5, review_comment="Chống ồn ổn trong tầm giá, pin trâu, đóng gói cẩn thận."
         )
-        # Already settled historical order
+        # Already settled historical orders (including VIP & Regular tier exemplars)
         create_hist_order(
             "BM-20261118-SET001", cust1, "binh-giu-nhiet-inox-304-600ml-giu-lanh-24h", 2,
             days_ago=21, order_status="delivered", payment_method="online", payment_status="paid",
             shipment_status="delivered", settlement_status="settled", settled=True,
             review_rating=5, review_comment="Giữ đá từ sáng tới tối không tan, màu xanh băng rất đẹp."
         )
-        # Recent delivered order (within 7-day window -> ready for return/review demo, blocked for payout)
+        create_hist_order(
+            "BM-20261120-VIP001", cust_vip, "laptop-ultrabook-bangbook-14-pro", 1,
+            days_ago=18, order_status="delivered", payment_method="online", payment_status="paid",
+            shipment_status="delivered", settlement_status="settled", settled=True, customer_tier="vip",
+            review_rating=5, review_comment="Máy nhẹ, màn hình 2.5K sắc nét, pin dùng cả ngày làm việc."
+        )
+        create_hist_order(
+            "BM-20261122-REG001", cust_reg, "ao-thun-cotton-compact-co-tron", 1,
+            days_ago=15, order_status="delivered", payment_method="online", payment_status="paid",
+            shipment_status="delivered", settlement_status="settled", settled=True, customer_tier="regular",
+            review_rating=4, review_comment="Vải cotton dày dặn, thoáng mát."
+        )
+        # Recent delivered orders (within 7-day window -> ready for return/review demo, blocked for payout)
         create_hist_order(
             "BM-20261208-REC001", cust1, "ban-phim-co-khong-day-75-phan-tram-hotswap", 1,
             days_ago=3, order_status="delivered", payment_method="online", payment_status="paid",
@@ -376,15 +600,25 @@ def seed():
             shipment_status="ready_to_ship", settlement_status="not_eligible",
         )
 
-        # Support ticket demo
+        # Support ticket + SupportMessage thread
         if not db.scalar(select(SupportTicket)):
+            unk_order = db.scalar(select(Order).where(Order.order_code == "BM-20261210-UNK001"))
+            t1 = SupportTicket(
+                user_id=cust1.id,
+                order_id=unk_order.id if unk_order else None,
+                subject="Hỏi về đối soát đơn thanh toán trực tuyến",
+                category="payment",
+                message="Mình đặt đơn BM-20261210-UNK001 nhưng trạng thái đang chờ đối soát, nhờ Băng Market kiểm tra giúp.",
+                status="open",
+            )
+            db.add(t1)
+            db.flush()
             db.add(
-                SupportTicket(
-                    user_id=cust1.id,
-                    subject="Hỏi về đối soát đơn thanh toán trực tuyến",
-                    category="payment",
-                    message="Mình đặt đơn BM-20261210-UNK001 nhưng trạng thái đang chờ đối soát, nhờ Băng Market kiểm tra giúp.",
-                    status="open",
+                SupportMessage(
+                    ticket_id=t1.id,
+                    sender_id=cust1.id,
+                    sender_role="customer",
+                    body=t1.message,
                 )
             )
 
@@ -399,7 +633,7 @@ def seed():
             )
         )
         db.commit()
-        print(f"SEED_COMPLETE: categories={len(CATEGORIES)}, shops={len(SHOPS)}+1 pending, products={len(PRODUCTS)}")
+        print(f"SEED_COMPLETE: categories={len(CATEGORIES)}+{len(SUBCATEGORIES)}sub, shops={len(SHOPS)}+1 pending, products={len(PRODUCTS)}")
     finally:
         db.close()
 
